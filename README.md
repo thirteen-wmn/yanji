@@ -1,6 +1,8 @@
-# 考研工作台 · v0.2.0
+# 研记 · 考研工作台 v0.2.0
 
 给自己做的考研学习工作台：手机浏览器里的离线 PWA，不用注册，数据只留在当前浏览器。
+
+**在线使用：** <https://thirteen-wmn.github.io/yanji/>　·　[源码仓库](https://github.com/thirteen-wmn/yanji)
 
 ## 现在能做什么
 
@@ -18,7 +20,16 @@
 
 ## 怎么打开
 
-### 电脑上先看
+### 手机上使用（推荐）
+
+用手机浏览器打开 **<https://thirteen-wmn.github.io/yanji/>**，首次打开需要联网，稍等页面和离线资源加载完成：
+
+- Android Chrome：右上角菜单 →「安装应用」或「添加到主屏幕」。
+- iPhone Safari：底部「分享」→「添加到主屏幕」。
+
+之后可以从桌面图标打开。学习数据保存在这部手机上，不会上传到 GitHub 或托管服务器。换手机、换浏览器或清理站点数据前，请先在「设置 → 导出备份」保存一份备份文件，并放到网盘等安全的地方。
+
+### 电脑上预览
 
 直接双击 `app/index.html` 可以看界面和试用基础功能。要测试完整离线能力，建议用本地 HTTP 服务打开：
 
@@ -52,11 +63,13 @@ python -m http.server 8080
 | `app/app.js` | 状态、固定计划、计时、统计、每日记录、备份与界面渲染 |
 | `app/styles.css` | 手机优先样式与小屏适配 |
 | `app/sw.js`、`app/manifest.webmanifest`、`app/icons/` | PWA 离线缓存、安装清单、应用图标 |
+| `.github/workflows/pages.yml` | 推送 `main` 后只将 `app/` 部署到 GitHub Pages |
 | `docs/第一版方案.md`、`docs/第一版界面草图.*` | 第一版方案与历史设计草图 |
-| `.preview/e2e-v020.mjs` | v0.2 端到端验收脚本（真实 Chrome） |
-| `.preview/e2e-v020-run.log` | 最近一次完整验收日志 |
-| `.preview/e2e-v020-*.png` | v0.2 实际界面验收截图（计时、统计图、每日记录、计划、日历等） |
-| `.preview/e2e-v011.mjs` | v0.1.1 的历史验收脚本 |
+| `.preview/e2e-v020.mjs` | 仅本地：v0.2 端到端验收脚本（真实 Chrome） |
+| `.preview/e2e-v020-run.log` | 仅本地：最近一次完整验收日志 |
+| `.preview/e2e-v020-*.png` | 仅本地：v0.2 实际界面验收截图（计时、统计图、每日记录、计划、日历等） |
+
+`.preview/`、浏览器测试数据和个人备份文件都被 `.gitignore` 排除，不会推送到公开仓库。请不要手动强制提交备份文件。
 
 ## 验证记录
 
@@ -65,3 +78,7 @@ python -m http.server 8080
 结束后浏览器控制台无应用报错；源码语法与 manifest 校验通过。尚未在实体安卓 / iPhone 上做最终真机验收。
 
 开发时使用 Node 运行 `.preview/e2e-v020.mjs`；脚本会自行起临时本地服务并启动本机 Chrome，不需要给应用安装任何依赖。
+
+## 自动发布
+
+公开仓库 `thirteen-wmn/yanji` 使用 GitHub Actions 发布：推送到 `main` 后，**Deploy 考研工作台 to GitHub Pages** 工作流只上传 `app/` 作为站点产物，再由 GitHub Pages 发布到 **<https://thirteen-wmn.github.io/yanji/>**。在仓库的 Actions 页面可查看每次部署结果。更新程序不会触碰手机浏览器中的学习数据。
