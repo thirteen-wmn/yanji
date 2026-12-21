@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f7f3e9">
+  <meta name="description" content="考研工作台：考研倒计时、今日清单、固定计划计时、正计时与自定义倒计时、统计和每日记录。">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="考研工作台">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./styles.css?v=0.2.0">
+  <title>考研工作台</title>
+</head>
+<body>
+  <div class="app" id="app">
+    <main id="views">
+      <!-- 01 · 今日 -->
+      <section class="view" id="view-today" data-view="today" aria-label="今日">
+        <div class="page today-page">
+          <header class="today-top">
+            <div class="today-heading">
+              <p class="today-date" id="todayDate">今天</p>
+              <h1 class="today-greeting">今天，也向前一点。</h1>
+            </div>
+            <div class="today-total">
+              <span>今日已学</span>
+              <strong id="todayTotal">0m</strong>
+            </div>
+          </header>
+
+          <button class="countdown-card" id="countdownCard" type="button" aria-label="修改考试日期">
+            <div class="countdown-copy">
+              <p class="countdown-label" id="countdownLabel">距离 <b>2028 考研</b> 还有</p>
+              <p class="countdown-number"><strong id="examDays">—</strong><span>天</span></p>
+              <p class="countdown-meta" id="examDateLabel">目标日 —</p>
+            </div>
+            <span class="countdown-edit">修改 <span aria-hidden="true">↗</span></span>
+          </button>
+
+          <div class="quote-row">
+            <span class="quote-mark" aria-hidden="true">“</span>
+            <div class="quote-main">
+              <p id="quoteText"></p>
+              <span id="quoteSource"></span>
+            </div>
+            <button type="button" class="quote-refresh" id="quoteRefresh" aria-label="换一句名言" title="换一句">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4"/></svg>
+            </button>
+          </div>
+
+          <div class="plan-head">
+            <div class="plan-title">
+              <h2>今日计划</h2>
+              <span id="taskProgressText">0 / 0 已完成</span>
+            </div>
+            <button type="button" class="plus-btn" id="addTaskBtn" aria-label="添加今日计划" title="添加今日计划">+</button>
+          </div>
+          <div class="plan-progress" aria-hidden="true"><i id="taskProgressBar"></i></div>
+          <div id="todayTasks" class="task-list"></div>
+          <p class="today-flow-hint">今日计划是一份清单，只打勾不计时。要计时，去下面选一项固定计划开始。</p>
+          <button type="button" class="primary-btn wide" id="startStudyBtn">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>
+            <span>开始学习</span>
+            <small>选固定计划</small>
+          </button>
+        </div>
+      </section>
+
+      <!-- 02 · 固定计划 -->
+      <section class="view" id="view-plan" data-view="plan" aria-label="固定计划" hidden>
+        <div class="page plan-page">
+          <header class="page-head">
+            <div>
+              <p class="kicker">按科目收好的待办集</p>
+              <h1>固定计划</h1>
+            </div>
+            <button type="button" class="plus-btn" id="addPlanBtn" aria-label="添加固定计划" title="添加固定计划">+</button>
+          </header>
+          <div class="hint-card">
+            <span class="hint-icon" aria-hidden="true">◎</span>
+            <span>排好一次，长期都在。点「开始」，可选正计时或倒计时；倒计时多久，每次都能自己定。</span>
+          </div>
+          <div id="planList" class="plan-groups"></div>
+        </div>
+      </section>
+
+      <!-- 03 · 统计 -->
+      <section class="view" id="view-stats" data-view="stats" aria-label="统计" hidden>
+        <div class="page stats-page">
+          <header class="page-head">
+            <div>
+              <p class="kicker">时间都去哪儿了</p>
+              <h1>统计</h1>
+            </div>
+            <div class="month-nav" aria-label="统计月份">
+              <button type="button" id="statsPrev" aria-label="上个月">‹</button>
+              <span id="statsMonthLabel"></span>
+              <button type="button" id="statsNext" aria-label="下个月">›</button>
+            </div>
+          </header>
+
+          <article class="total-card">
+            <div class="total-top"><span>累计专注</span><span id="totalSince">还没有记录</span></div>
+            <div class="total-big">
+              <strong id="totalHours">0</strong><span class="unit">h</span>
+              <strong id="totalMins">0</strong><span class="unit">m</span>
+            </div>
+            <div class="total-stats">
+              <div><strong id="totalSessions">0 次</strong><span>专注次数</span></div>
+              <div><strong id="totalDays">0 天</strong><span>学习天数</span></div>
+              <div><strong id="totalAvg">0m</strong><span>学习日均</span></div>
+            </div>
+          </article>
+
+          <div class="range-tabs" id="rangeTabs" role="tablist" aria-label="统计范围">
+            <button type="button" role="tab" data-range="day" aria-selected="false" aria-disabled="true">日</button>
+            <button type="button" role="tab" data-range="week" aria-selected="false" aria-disabled="true">周</button>
+            <button type="button" role="tab" data-range="month" aria-selected="true" class="active">月</button>
+            <button type="button" role="tab" data-range="custom" aria-selected="false" aria-disabled="true">自定义</button>
+          </div>
+
+          <section class="card stat-card">
+            <div class="stat-head">
+              <div><h3>学习时长分布</h3><p id="dayChartSub"></p></div>
+              <strong id="monthStatTotal"></strong>
+            </div>
+            <div id="dayChart"></div>
+          </section>
+
+          <section class="card stat-card">
+            <div class="stat-head">
+              <div><h3>各科时长</h3><p id="subjectChartSub">本月占比</p></div>
+              <span class="peak-pill" id="subjectPeak">暂无数据</span>
+            </div>
+            <div id="subjectChart"></div>
+          </section>
+
+          <section class="card stat-card">
+            <div class="stat-head">
+              <div><h3>专注时段</h3><p id="hourChartSub">按开始时间 · 本月</p></div>
+              <span class="peak-pill" id="hourPeak">暂无数据</span>
+            </div>
+            <div id="hourChart"></div>
+          </section>
+
+          <div class="insight-card" id="statsInsight"></div>
+          <button type="button" class="text-link" id="allRecordsBtn">查看全部专注记录 <span aria-hidden="true">→</span></button>
+        </div>
+      </section>
+
+      <!-- 04 · 日历 -->
+      <section class="view" id="view-calendar" data-view="calendar" aria-label="日历" hidden>
+        <div class="page calendar-page">
+          <header class="page-head">
+            <div>
+              <p class="kicker">你的学习足迹</p>
+              <h1>日历</h1>
+            </div>
+            <div class="month-nav" aria-label="日历月份">
+              <button type="button" id="calPrev" aria-label="上个月">‹</button>
+              <span id="calMonthLabel"></span>
+              <button type="button" id="calNext" aria-label="下个月">›</button>
+            </div>
+          </header>
+
+          <div class="card cal-summary">
+            <div><span>本月已学</span><strong id="calTotal">0m</strong></div>
+            <div><span>学习天数</span><strong id="calDays">0 天</strong></div>
+            <div><span>连续打卡</span><strong id="calStreak">0 天</strong></div>
+          </div>
+
+          <div class="card calendar-card">
+            <div class="cal-weekdays" aria-hidden="true">
+              <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
+            </div>
+            <div class="cal-grid" id="calGrid"></div>
+            <div class="cal-legend">
+              <span>学得越久，颜色越深</span>
+              <span class="swatches" aria-hidden="true"><i class="sw l1"></i><i class="sw l2"></i><i class="sw l3"></i><i class="sw l4"></i></span>
+              <span class="legend-today"><i></i>今天</span>
+            </div>
+          </div>
+
+          <div class="card day-detail" id="dayDetail"></div>
+        </div>
+      </section>
+
+      <!-- 05 · 每日记录 -->
+      <section class="view" id="view-journal" data-view="journal" aria-label="每日记录" hidden>
+        <div class="page journal-page">
+          <header class="page-head journal-head">
+            <div>
+              <p class="kicker">给每天留一小页</p>
+              <h1>每日记录</h1>
+            </div>
+            <div class="journal-head-side">
+              <span class="journal-count" id="journalCount">0 天</span>
+              <button type="button" class="journal-write-btn" id="journalWriteBtn">写今天的记录</button>
+            </div>
+          </header>
+          <div class="journal-intro">
+            <span class="journal-intro-mark" aria-hidden="true">✎</span>
+            <p>不用写给谁看，也不计分。<br>把今天遇到的事、卡住的题和一点心情，留在这里。</p>
+          </div>
+          <div id="journalList" class="journal-list"></div>
+        </div>
+      </section>
+
+      <!-- 06 · 设置 -->
+      <section class="view" id="view-settings" data-view="settings" aria-label="设置" hidden>
+        <div class="page settings-page">
+          <header class="page-head">
+            <div>
+              <p class="kicker">按你的节奏来</p>
+              <h1>设置</h1>
+            </div>
+          </header>
+
+          <p class="section-label">考试</p>
+          <div class="card setting-group">
+            <button class="setting-row" id="examSetting" type="button">
+              <span class="setting-main">
+                <span class="setting-title">考试日期</span>
+                <small>2028 考研 · 日期公布后记得改</small>
+              </span>
+              <span class="setting-val"><b id="examSettingValue">—</b><span class="chev" aria-hidden="true">›</span></span>
+            </button>
+          </div>
+
+          <p class="section-label">计时</p>
+          <div class="card setting-group">
+            <button class="setting-row" id="focusSetting" type="button">
+              <span class="setting-main">
+                <span class="setting-title">倒计时默认时长</span>
+                <small>新倒计时先用它，每次开始前都能改</small>
+              </span>
+              <span class="setting-val"><b id="focusSettingValue">25 分钟</b><span class="chev" aria-hidden="true">›</span></span>
+            </button>
+            <button class="setting-row" id="breakSetting" type="button">
+              <span class="setting-main">
+                <span class="setting-title">休息时长</span>
+                <small>一段专注结束后，歇一会儿</small>
+              </span>
+              <span class="setting-val"><b id="breakSettingValue">5 分钟</b><span class="chev" aria-hidden="true">›</span></span>
+            </button>
+          </div>
+
+          <p class="section-label">科目 <span class="section-note">点一个科目可以改名或换颜色</span></p>
+          <div class="card subject-card">
+            <div id="subjectChips" class="subject-chips"></div>
+          </div>
+
+          <p class="section-label">数据</p>
+          <div class="data-buttons">
+            <button class="data-btn" id="exportBtn" type="button">
+              <b>导出备份</b><span>存成一个文件</span>
+            </button>
+            <button class="data-btn" id="importBtn" type="button">
+              <b>导入恢复</b><span>从备份文件读回</span>
+            </button>
+          </div>
+          <input type="file" id="importFile" accept=".json,application/json" hidden>
+          <div class="data-note">学习记录、今日清单和每日记录，都只保存在这台设备的浏览器里。<br>清理浏览器数据前，记得先导出备份。</div>
+
+          <p class="section-label">关于</p>
+          <div class="card about-card">
+            <div class="about-main">
+              <b>考研工作台</b>
+              <span>给自己用的小工作台 · 可离线使用</span>
+            </div>
+            <span class="version">v0.2.0</span>
+          </div>
+          <p class="settings-foot">按自己的节奏，慢慢来。</p>
+        </div>
+      </section>
+    </main>
+
+    <button type="button" class="mini-timer" id="miniTimer" hidden>
+      <span class="mini-dot" aria-hidden="true"></span>
+      <span class="mini-label" id="miniTimerLabel"></span>
+      <b class="mini-time" id="miniTimerTime"></b>
+      <span class="mini-arrow" aria-hidden="true">›</span>
+    </button>
+
+    <nav class="tabbar" id="tabbar" aria-label="主要导航">
+      <button type="button" class="tab active" data-view="today" aria-current="page">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M4.2 4.2l1.6 1.6M18.2 18.2l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.2 19.8l1.6-1.6M18.2 5.8l1.6-1.6"/></svg>
+        <span>今日</span>
+      </button>
+      <button type="button" class="tab" data-view="plan">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6.5h11M9 12h11M9 17.5h11"/><path d="M3.5 6.3l1.3 1.3 2.3-2.5M3.5 11.8l1.3 1.3 2.3-2.5M3.5 17.3l1.3 1.3 2.3-2.5"/></svg>
+        <span>计划</span>
+      </button>
+      <button type="button" class="tab" data-view="stats">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19.5V11M12 19.5V4.5M19 19.5v-8.5"/></svg>
+        <span>统计</span>
+      </button>
+      <button type="button" class="tab" data-view="calendar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>
+        <span>日历</span>
+      </button>
+      <button type="button" class="tab" data-view="journal">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h10.5a3 3 0 0 1 3 3v12H8a3 3 0 0 1-3-3z"/><path d="M5 16.5a3 3 0 0 1 3-1.5h10.5M10 8.5h5M9.5 12h5"/></svg>
+        <span>记录</span>
+      </button>
+      <button type="button" class="tab" data-view="settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h8M17 7h3M4 17h3M12 17h8M4 12h2M11 12h9"/><circle cx="14.5" cy="7" r="2"/><circle cx="9.5" cy="17" r="2"/><circle cx="8.5" cy="12" r="2"/></svg>
+        <span>设置</span>
+      </button>
+    </nav>
+
+    <!-- 专注计时 · 全屏视图 -->
+    <section class="timer-view" id="timerView" aria-label="专注计时" hidden>
+      <div class="timer-inner">
+        <header class="timer-top">
+          <button type="button" class="timer-circle-btn" id="timerBackBtn" aria-label="返回上一页，计时会继续">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+          </button>
+          <div class="timer-mode"><span class="dot" aria-hidden="true"></span><span id="timerModeTitle">倒计时 · 数学一</span></div>
+          <button type="button" class="timer-circle-btn" id="timerInfoBtn" aria-label="计时说明">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.7h.01"/></svg>
+          </button>
+        </header>
+
+        <div class="timer-center">
+          <p class="timer-phase" id="timerPhase">准备开始</p>
+          <div class="timer-ring">
+            <svg viewBox="0 0 240 240" aria-hidden="true">
+              <circle class="ring-track" cx="120" cy="120" r="104"></circle>
+              <circle class="ring-fill" id="ringFill" cx="120" cy="120" r="104"></circle>
+            </svg>
+            <div class="ring-inner">
+              <span id="timerMainLabel">剩余时间</span>
+              <strong id="timerMainTime" class="timer-main-time">25:00</strong>
+              <span id="timerSubTime">已专注 00:00</span>
+            </div>
+          </div>
+          <div class="timer-task" id="timerTask">
+            <span id="timerTaskLabel">正在学</span>
+            <b id="timerTaskTitle">自由学习</b>
+          </div>
+        </div>
+
+        <div class="timer-bottom">
+          <div class="timer-actions">
+            <button type="button" class="timer-primary" id="timerToggleBtn">暂停</button>
+            <button type="button" class="timer-secondary" id="timerEndBtn">结束</button>
+          </div>
+          <p class="timer-hint" id="timerHint">屏幕会保持常亮 · 到点有提示音</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <dialog id="dialog" class="dialog" aria-labelledby="dialogTitle">
+    <div class="dialog-head">
+      <h2 id="dialogTitle">标题</h2>
+      <button type="button" class="dialog-close" id="dialogClose" aria-label="关闭">×</button>
+    </div>
+    <div class="dialog-body" id="dialogBody"></div>
+  </dialog>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <noscript><div class="noscript">考研工作台需要开启 JavaScript 才能使用。</div></noscript>
+  <script src="./app.js?v=0.2.0" defer></script>
+</body>
+</html>

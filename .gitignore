@@ -1,0 +1,13 @@
+# Local preview artifacts and Chrome test profiles
+.preview/
+.dsh-acl-recovery/
+
+# Personal learning data exports: never publish these
+考研工作台备份-*.json
+*.backup.json
+*.crdownload
+
+# Local editor / OS files
+.vscode/
+.DS_Store
+Thumbs.db
