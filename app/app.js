@@ -1,6 +1,6 @@
 'use strict';
 
-/* 温沐宁 · v0.5.0 · 数据与交互 */
+/* 温沐宁 · v0.5.1 · 数据与交互 */
 
 const STORAGE_KEY = 'kaoyan-workbench-v1';
 const DATA_VERSION = 2;
@@ -1179,6 +1179,17 @@ function renderNativeReminder() {
   ];
   const ready = checks.every(c => c.ok);
   const missingButtons = checks.filter(c => !c.ok).map(c => `<button type="button" class="btn btn-soft btn-small" data-native-action="${c.action}">${c.button}</button>`).join('');
+  const silentNote = s.ringerMode === 0 || s.ringerMode === 2
+    ? '<p class="native-reminder-note">手机当前处于静音或振动模式，到点声音可能被系统静音；建议同时调高闹钟音量。应用仍会尝试发通知、振动并亮屏。</p>'
+    : s.ringerMode === 1
+      ? '<p class="native-reminder-note">如果开启了勿扰，铃声音量或振动可能被系统静音；可以把专注 App 加入允许打扰，或临时关闭勿扰。</p>'
+      : '';
+  const guardNote = s.foregroundService
+    ? '<p class="native-reminder-note native-guard-note">后台守护运行中：倒计时期间保持进程和 CPU 唤醒，系统闹钟与前台服务双重兜底。</p>'
+    : '';
+  const errorNote = s.lastError
+    ? `<p class="native-reminder-note">最近一次后台提醒异常：${esc(s.lastError)}</p>`
+    : '';
   const xiaomiNote = s.xiaomi
     ? '<p class="native-reminder-note">小米 / 红米手机，建议再到系统设置里允许「自启动」，并把省电策略设为「无限制」。系统清理后台后能否保活，以手机实际表现为准。</p>'
     : '<p class="native-reminder-note">部分手机还会限制后台自启动。重启手机后，已设置的倒计时会尝试恢复。</p>';
@@ -1192,8 +1203,11 @@ function renderNativeReminder() {
       <button type="button" class="btn btn-ghost btn-small" data-native-action="details">应用信息</button>
       <button type="button" class="btn btn-ghost btn-small" data-native-action="refresh">重新检查</button>
     </div>
+    ${guardNote}
+    ${silentNote}
     ${xiaomiNote}
-    <p class="native-reminder-note">安卓 App 的倒计时、休息和暂停到点会由系统提醒；正计时请在结束时手动保存。系统可能延迟提醒，实际以通知和回到应用后的状态为准。</p>`;
+    ${errorNote}
+    <p class="native-reminder-note">倒计时运行期间，状态栏会显示一条「专注倒计时」常驻通知，用来保持后台守护；结束或到点后自动消失。到点会发通知、响铃震动并尝试亮屏。手机是否静音、勿扰或厂商的后台限制仍会影响实际效果。</p>`;
 }
 
 function paintTimerHint(t = state.timer) {
@@ -1249,6 +1263,7 @@ function nativeScheduleTimer({ quiet = false } = {}) {
     if (result.mode === 'inexact' && !quiet) {
       showToast('系统只允许近似提醒，暂停到点后可能稍晚恢复；请到「设置」开启精确闹钟。', 4200);
     }
+    setTimeout(() => { if (NATIVE && window.refreshNativeReminderUI) window.refreshNativeReminderUI(); }, 220);
     return;
   }
   const needsReminder = t && t.running && (t.phase === 'break' || t.kind === 'target') && t.targetSec > 0;
@@ -1278,6 +1293,7 @@ function nativeScheduleTimer({ quiet = false } = {}) {
   if (result.mode === 'inexact' && !quiet) {
     showToast('系统只允许近似提醒，锁屏后可能延迟；请到「设置」开启精确闹钟。', 4200);
   }
+  setTimeout(() => { if (NATIVE && window.refreshNativeReminderUI) window.refreshNativeReminderUI(); }, 220);
 }
 
 window.refreshNativeReminderUI = function () {

@@ -19,6 +19,9 @@ final class AlarmScheduler {
     private static final String KEY_TITLE = "title";
     private static final String KEY_BODY = "body";
     private static final String KEY_LAST_ALERT = "lastAlertAt";
+    private static final String KEY_LAST_DELIVERED_AT = "lastDeliveredAt";
+    private static final String KEY_LAST_SOURCE = "lastAlertSource";
+    private static final String KEY_LAST_ERROR = "lastError";
     private static final int REQUEST_CODE = 47021;
 
     private AlarmScheduler() {}
@@ -66,6 +69,8 @@ final class AlarmScheduler {
                 .putLong(KEY_TRIGGER, at)
                 .putString(KEY_TITLE, title)
                 .putString(KEY_BODY, body)
+                .remove(KEY_LAST_ALERT)
+                .remove(KEY_LAST_ERROR)
                 .apply();
         return exact;
     }
@@ -87,15 +92,52 @@ final class AlarmScheduler {
         return triggerAt > 0 && prefs(context).getLong(KEY_TRIGGER, 0L) == triggerAt;
     }
 
+    static long activeTriggerAt(Context context) {
+        return prefs(context).getLong(KEY_TRIGGER, 0L);
+    }
+
+    static String activeTitle(Context context) {
+        return prefs(context).getString(KEY_TITLE, "倒计时到点");
+    }
+
+    static String activeBody(Context context) {
+        return prefs(context).getString(KEY_BODY, "专注时间到了");
+    }
+
     /** 系统广播确实送达后，登记“来自后台提醒”，供页面完成时避免重复响铃。 */
-    static void markDelivered(Context context, long triggerAt) {
+    static void markDelivered(Context context, long triggerAt, String source) {
         if (!isActive(context, triggerAt)) return;
+        long now = System.currentTimeMillis();
         prefs(context).edit()
-                .putLong(KEY_LAST_ALERT, System.currentTimeMillis())
+                .putLong(KEY_LAST_ALERT, now)
+                .putLong(KEY_LAST_DELIVERED_AT, now)
+                .putString(KEY_LAST_SOURCE, source)
                 .remove(KEY_TRIGGER)
                 .remove(KEY_TITLE)
                 .remove(KEY_BODY)
                 .apply();
+    }
+
+    static long lastDeliveredAt(Context context) {
+        return prefs(context).getLong(KEY_LAST_DELIVERED_AT, 0L);
+    }
+
+    static String lastDeliverySource(Context context) {
+        return prefs(context).getString(KEY_LAST_SOURCE, "");
+    }
+
+    static void recordError(Context context, String message) {
+        String safe = message == null ? "unknown" : message;
+        if (safe.length() > 200) safe = safe.substring(0, 200);
+        prefs(context).edit().putString(KEY_LAST_ERROR, safe).apply();
+    }
+
+    static void clearError(Context context) {
+        prefs(context).edit().remove(KEY_LAST_ERROR).apply();
+    }
+
+    static String lastError(Context context) {
+        return prefs(context).getString(KEY_LAST_ERROR, "");
     }
 
     static boolean consumeDeliveredAlert(Context context) {

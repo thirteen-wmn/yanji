@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -346,9 +347,11 @@ public class MainActivity extends Activity {
                         && notificationManager != null
                         && notificationManager.areNotificationsEnabled();
                 boolean channelEnabled = true;
+                int channelImportance = -1;
                 if (notificationManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     android.app.NotificationChannel channel = notificationManager.getNotificationChannel(ReminderNotifications.CHANNEL_ID);
                     channelEnabled = channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+                    if (channel != null) channelImportance = channel.getImportance();
                 }
                 boolean exactAlarm = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
                         || (alarmManager != null && alarmManager.canScheduleExactAlarms());
@@ -358,6 +361,7 @@ public class MainActivity extends Activity {
                         && powerManager.isIgnoringBatteryOptimizations(getPackageName());
                 String manufacturer = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER;
                 boolean xiaomi = manufacturer.toLowerCase().contains("xiaomi") || manufacturer.toLowerCase().contains("redmi");
+                AudioManager audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
                 return new JSONObject()
                         .put("platform", "android")
                         .put("sdkInt", Build.VERSION.SDK_INT)
@@ -368,6 +372,14 @@ public class MainActivity extends Activity {
                         .put("fullScreen", fullScreen)
                         .put("batteryUnrestricted", batteryUnrestricted)
                         .put("xiaomi", xiaomi)
+                        .put("channelImportance", channelImportance)
+                        .put("ringerMode", audioManager == null ? -1 : audioManager.getRingerMode())
+                        .put("foregroundService", CountdownService.isRunning())
+                        .put("serviceUntil", CountdownService.runningUntil())
+                        .put("alarmRegisteredAt", AlarmScheduler.activeTriggerAt(MainActivity.this))
+                        .put("lastDeliveredAt", AlarmScheduler.lastDeliveredAt(MainActivity.this))
+                        .put("lastDeliverySource", AlarmScheduler.lastDeliverySource(MainActivity.this))
+                        .put("lastError", AlarmScheduler.lastError(MainActivity.this))
                         .toString();
             } catch (Exception error) {
                 return "{\"platform\":\"android\",\"error\":\"" + String.valueOf(error.getMessage()).replace("\"", "'") + "\"}";
@@ -387,6 +399,7 @@ public class MainActivity extends Activity {
                 if (safeTitle.length() > 80) safeTitle = safeTitle.substring(0, 80);
                 if (safeBody.length() > 220) safeBody = safeBody.substring(0, 220);
                 boolean exact = AlarmScheduler.schedule(MainActivity.this, triggerAt, safeTitle, safeBody);
+                CountdownService.ensureRunning(MainActivity.this, triggerAt);
                 return new JSONObject()
                         .put("ok", true)
                         .put("exact", exact)
@@ -394,12 +407,14 @@ public class MainActivity extends Activity {
                         .put("triggerAt", triggerAt)
                         .toString();
             } catch (Exception error) {
+                AlarmScheduler.recordError(MainActivity.this, "schedule: " + error.getClass().getSimpleName());
                 return "{\"ok\":false,\"error\":\"" + String.valueOf(error.getMessage()).replace("\"", "'") + "\"}";
             }
         }
 
         @JavascriptInterface
         public void cancelCountdown() {
+            CountdownService.stopRunning(MainActivity.this);
             AlarmScheduler.cancelAll(MainActivity.this);
             ReminderNotifications.cancel(MainActivity.this);
         }
