@@ -1,4 +1,4 @@
-/* 考研工作台 · v0.4
+/* 考研工作台 · v0.5
    暖纸色底，墨绿为主色，琥珀用来标记「此刻正在发生的事」。 */
 
 :root {
@@ -729,9 +729,34 @@ body.plan-sorting .plan-sort-handle { cursor: grabbing; }
 .timer-task span { flex-shrink: 0; }
 .timer-task b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #fffdf5; font-weight: 700; }
 .timer-bottom { flex-shrink: 0; padding-bottom: 3px; }
+.timer-pause-meter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto 10px;
+  padding: 6px 13px;
+  border: 1px solid rgba(255, 253, 245, 0.09);
+  border-radius: 999px;
+  background: rgba(255, 253, 245, 0.055);
+  color: rgba(255, 253, 245, 0.7);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.025em;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.timer-pause-meter svg { flex: 0 0 auto; width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.timer-pause-meter.is-paused { border-color: rgba(241, 208, 148, 0.32); background: rgba(241, 208, 148, 0.12); color: #ffe0a8; }
+.timer-pause-meter.is-empty { color: rgba(255, 253, 245, 0.52); background: transparent; }
 .timer-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; }
 .timer-primary { height: 47px; border-radius: 15px; background: #f1d094; color: #213a2d; font-size: 14px; font-weight: 800; box-shadow: 0 3px 10px rgba(12, 35, 25, 0.16); }
 .timer-primary:active { transform: translateY(1px); filter: brightness(0.97); }
+.timer-primary:disabled { opacity: 0.5; box-shadow: none; cursor: not-allowed; }
+.timer-primary:disabled:active { transform: none; filter: none; }
 .timer-secondary { height: 47px; border-radius: 15px; border: 1px solid rgba(255, 253, 245, 0.16); background: rgba(255, 253, 245, 0.045); color: rgba(255, 253, 245, 0.88); font-size: 14px; font-weight: 700; }
 .timer-secondary:active { background: rgba(255, 253, 245, 0.09); }
 .timer-hint { margin: 11px 0 0; text-align: center; font-size: 10px; letter-spacing: 0.03em; color: rgba(255, 253, 245, 0.38); }
@@ -811,6 +836,44 @@ textarea.text-input { min-height: 72px; height: auto; padding: 10px 12px; resize
 .btn.block { width: 100%; }
 .dialog-note { padding: 10px 12px; border-radius: 12px; background: #f6f1e5; color: #6b766d; font-size: 11.5px; line-height: 1.7; }
 .dialog-note b { color: #3e5547; }
+
+/* 专注锁页的离页提醒：最醒目的出口是回到书桌，结束需要明确选择。 */
+.dialog.focus-guard-dialog {
+  border: 1px solid rgba(220, 155, 69, 0.36);
+  background: linear-gradient(164deg, #edf4ea 0%, #fffdf6 42%, #fff7e8 100%);
+  box-shadow: 0 28px 80px rgba(8, 28, 20, 0.38);
+}
+.dialog.focus-guard-dialog::backdrop {
+  background: rgba(9, 27, 21, 0.67);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+.focus-guard-dialog .dialog-head { justify-content: center; padding: 20px 20px 4px; }
+.focus-guard-dialog .dialog-head h2 { font-size: 21px; letter-spacing: 0.025em; text-align: center; color: #213d31; }
+.focus-guard-dialog .dialog-body { padding: 6px 20px 20px; }
+.focus-guard { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.focus-guard-mark {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  margin: 3px 0 12px;
+  border: 1px solid rgba(201, 139, 57, 0.24);
+  border-radius: 50%;
+  background: linear-gradient(145deg, #fff2d6, #f6e2b8);
+  color: #916022;
+  box-shadow: 0 0 0 8px rgba(240, 212, 153, 0.2), 0 6px 18px rgba(102, 76, 28, 0.1);
+}
+.focus-guard-mark svg { width: 32px; height: 32px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.focus-guard-lead { color: #243f32; font-size: 19px; font-weight: 800; letter-spacing: -0.01em; line-height: 1.45; }
+.focus-guard-text { margin-top: 8px; color: #64756b; font-size: 12.5px; line-height: 1.85; }
+.focus-guard-task { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; margin-top: 14px; padding: 7px 13px; border: 1px solid #e7dfcc; border-radius: 999px; background: rgba(255, 253, 248, 0.72); font-size: 11px; color: #768277; }
+.focus-guard-task span { flex: 0 0 auto; }
+.focus-guard-task b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #314c3d; font-weight: 700; }
+.dialog-actions.focus-guard-actions { flex-direction: column-reverse; gap: 9px; margin-top: 18px; }
+.focus-guard-actions .btn { flex: none; width: 100%; min-height: 48px; font-size: 14px; }
+.focus-guard-actions .btn-primary { box-shadow: 0 6px 14px rgba(36, 90, 72, 0.22); }
+.focus-guard-actions .btn-soft { background: #f1ecdf; color: #516458; }
 .color-options { display: flex; flex-wrap: wrap; gap: 9px; padding: 2px 0; }
 .color-option { width: 30px; height: 30px; border-radius: 50%; border: 2.5px solid transparent; box-shadow: inset 0 0 0 2px var(--card); }
 .color-option.selected { border-color: #223f32; }

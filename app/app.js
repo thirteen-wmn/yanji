@@ -1,6 +1,6 @@
 'use strict';
 
-/* 温沐宁 · v0.4.1 · 数据与交互 */
+/* 温沐宁 · v0.5.0 · 数据与交互 */
 
 const STORAGE_KEY = 'kaoyan-workbench-v1';
 const DATA_VERSION = 2;
@@ -8,6 +8,7 @@ const VIEWS = ['today', 'plan', 'stats', 'calendar', 'journal', 'settings'];
 const CIRC = 2 * Math.PI * 104;
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const NATIVE = window.NativeApp && window.NativeApp.available ? window.NativeApp : null;
+const PAUSE_BUDGET_MS = 3 * 60 * 1000;
 let wakeLockWarning = '';
 let nativeStatusCache = null;
 let nativeScheduleWarning = '';
@@ -258,6 +259,9 @@ function normalizeTimer(raw, st) {
   const startedAt = running ? Number(raw.startedAt) : null;
   const sessionStartedAt = Number(raw.sessionStartedAt) || startedAt || Date.now();
   const returnView = VIEWS.includes(raw.returnView) ? raw.returnView : 'today';
+  const pauseUsedMs = Math.min(PAUSE_BUDGET_MS, Math.max(0, Number(raw.pauseUsedMs) || 0));
+  // 旧版本没有暂停时间戳：载入时给旧暂停计时一段新的宽限，不让它一打开就直接耗尽。
+  const pausedAt = running ? null : (Number(raw.pausedAt) > 0 ? Math.min(Number(raw.pausedAt), Date.now()) : Date.now());
   return {
     id: typeof raw.id === 'string' ? raw.id : uid('timer'),
     kind,
@@ -271,6 +275,8 @@ function normalizeTimer(raw, st) {
     accumulatedMs,
     running,
     startedAt,
+    pauseUsedMs,
+    pausedAt,
     sessionStartedAt,
     returnView
   };
@@ -447,6 +453,7 @@ let toastTimer = null;
 let wakeLock = null;
 let audioCtx = null;
 let planSort = null;
+let dialogPersistent = false;
 
 function saveState() {
   try {
@@ -479,9 +486,12 @@ function syncScrollLock() {
   document.body.classList.toggle('modal-open', dialogOpen || timerOpen);
 }
 
-function openDialog(title, html) {
+function openDialog(title, html, { persistent = false } = {}) {
   const dlg = dialogEl();
   if (dlg.open) dlg.close();
+  dialogPersistent = persistent;
+  $('dialogClose').hidden = persistent;
+  dlg.classList.toggle('focus-guard-dialog', persistent);
   $('dialogTitle').textContent = title;
   $('dialogBody').innerHTML = html;
   $('dialogBody').scrollTop = 0;
@@ -491,6 +501,9 @@ function openDialog(title, html) {
 
 function closeDialog() {
   const dlg = dialogEl();
+  dialogPersistent = false;
+  $('dialogClose').hidden = false;
+  dlg.classList.remove('focus-guard-dialog');
   if (dlg.open) dlg.close();
   syncScrollLock();
 }
@@ -1180,7 +1193,7 @@ function renderNativeReminder() {
       <button type="button" class="btn btn-ghost btn-small" data-native-action="refresh">重新检查</button>
     </div>
     ${xiaomiNote}
-    <p class="native-reminder-note">仅安卓 App 的倒计时和休息会由系统提醒；正计时请在结束时手动保存。省电策略可能因手机系统不同而不准，以实际通知为准。</p>`;
+    <p class="native-reminder-note">安卓 App 的倒计时、休息和暂停到点会由系统提醒；正计时请在结束时手动保存。系统可能延迟提醒，实际以通知和回到应用后的状态为准。</p>`;
 }
 
 function paintTimerHint(t = state.timer) {
@@ -1211,13 +1224,39 @@ function paintTimerHint(t = state.timer) {
 function nativeScheduleTimer({ quiet = false } = {}) {
   if (!NATIVE) return;
   const t = state.timer;
+  const now = Date.now();
+  // 暂停时用唯一原生闹钟改为「暂停到点」提醒，尝试把页面带回计时视图并自动继续。
+  // 若用户留在应用内，JS 主循环会准点自动恢复并覆盖这条闹钟。
+  if (t && !t.running && t.pausedAt) {
+    const pauseRemainMs = pauseBudgetRemaining(t, now);
+    if (pauseRemainMs <= 0) {
+      NATIVE.cancelCountdown();
+      nativeScheduleWarning = '';
+      return;
+    }
+    const sub = subjectById(t.subjectId);
+    const result = NATIVE.scheduleCountdown(
+      now + pauseRemainMs,
+      '暂停时间到',
+      `${sub.name} · ${t.title || '自由学习'} · 本次暂停额度已用完，回来继续${t.phase === 'break' ? '休息' : '专注'}吧`
+    );
+    if (!result || !result.ok) {
+      nativeScheduleWarning = '暂停到点提醒未能设置 · 留在应用内会准时继续';
+      if (!quiet) showToast(nativeScheduleWarning, 4200);
+      return;
+    }
+    nativeScheduleWarning = '';
+    if (result.mode === 'inexact' && !quiet) {
+      showToast('系统只允许近似提醒，暂停到点后可能稍晚恢复；请到「设置」开启精确闹钟。', 4200);
+    }
+    return;
+  }
   const needsReminder = t && t.running && (t.phase === 'break' || t.kind === 'target') && t.targetSec > 0;
   if (!needsReminder) {
     NATIVE.cancelCountdown();
     nativeScheduleWarning = '';
     return;
   }
-  const now = Date.now();
   const remainMs = Math.max(0, t.targetSec * 1000 - timerElapsedMs(t, now));
   if (remainMs <= 0) {
     NATIVE.cancelCountdown();
@@ -1243,6 +1282,7 @@ function nativeScheduleTimer({ quiet = false } = {}) {
 
 window.refreshNativeReminderUI = function () {
   if (!NATIVE) return;
+  tick();
   refreshNativeStatus();
   renderNativeReminder();
   paintTimerHint();
@@ -1254,7 +1294,15 @@ window.__nativeHandleBack = function () {
     return 'handled';
   }
   if (!$('timerView').hidden) {
+    if (isFocusLocked()) {
+      openFocusLeaveGuard();
+      return 'handled';
+    }
     closeTimerView();
+    return 'handled';
+  }
+  if (isFocusLocked()) {
+    openTimerView();
     return 'handled';
   }
   if (ui.view !== 'today') {
@@ -1693,6 +1741,39 @@ function timerElapsedMs(t, now = Date.now()) {
   return Math.max(0, (Number(t.accumulatedMs) || 0) + (t.running && t.startedAt ? Math.max(0, now - t.startedAt) : 0));
 }
 
+function isFocusLocked(t = state.timer) {
+  return !!(t && t.running && t.phase === 'focus');
+}
+
+/** 本次计时还剩多少可暂停额度；正在暂停时也实时扣减这一次停留。 */
+function pauseBudgetRemaining(t = state.timer, now = Date.now()) {
+  if (!t) return 0;
+  const used = Math.min(PAUSE_BUDGET_MS, Math.max(0, Number(t.pauseUsedMs) || 0));
+  const thisPause = !t.running && Number(t.pausedAt) > 0 ? Math.max(0, now - Number(t.pausedAt)) : 0;
+  return Math.max(0, PAUSE_BUDGET_MS - used - thisPause);
+}
+
+/** 暂停额度耗尽：从理论到期那一刻续上计时（不是从发现它的时候才续），并回到计时页。 */
+function resumeExpiredPause(now = Date.now()) {
+  const t = state.timer;
+  if (!t || t.running || !(Number(t.pausedAt) > 0)) return false;
+  const pausedAt = Number(t.pausedAt);
+  const used = Math.min(PAUSE_BUDGET_MS, Math.max(0, Number(t.pauseUsedMs) || 0));
+  const budgetLeft = Math.max(0, PAUSE_BUDGET_MS - used);
+  if (now < pausedAt + budgetLeft) return false;
+  t.pauseUsedMs = PAUSE_BUDGET_MS;
+  t.running = true;
+  t.startedAt = pausedAt + budgetLeft;
+  t.pausedAt = null;
+  // 这条已送出的通知是「暂停到点」，不是专注完成；清掉它，完成时仍会正常提示。
+  if (NATIVE) NATIVE.consumeDeliveredAlert();
+  nativeScheduleTimer();
+  saveState();
+  openTimerView();
+  showToast('暂停时间到，已继续计时。', 2800);
+  return true;
+}
+
 function ensureAudio() {
   try {
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -1751,6 +1832,8 @@ function startTimer(ctx, kind, targetSec) {
     accumulatedMs: 0,
     running: true,
     startedAt: now,
+    pauseUsedMs: 0,
+    pausedAt: null,
     sessionStartedAt: now,
     returnView: ui.view
   };
@@ -1834,6 +1917,8 @@ function startBreakTimer(t) {
     accumulatedMs: 0,
     running: true,
     startedAt: now,
+    pauseUsedMs: 0,
+    pausedAt: null,
     sessionStartedAt: now,
     returnView: ui.view
   };
@@ -1848,18 +1933,34 @@ function toggleTimer() {
   if (!t) return;
   const now = Date.now();
   if (t.running) {
+    if (pauseBudgetRemaining(t, now) <= 0) {
+      updateTimerUI(now);
+      showToast('本次计时的 3 分钟暂停额度已用完，计时会继续。', 3000);
+      return;
+    }
     t.accumulatedMs = timerElapsedMs(t, now);
     t.running = false;
     t.startedAt = null;
+    t.pausedAt = now;
   } else {
+    if (!(Number(t.pausedAt) > 0)) t.pausedAt = now;
+    const used = Math.min(PAUSE_BUDGET_MS, Math.max(0, Number(t.pauseUsedMs) || 0));
+    const budgetLeft = Math.max(0, PAUSE_BUDGET_MS - used);
+    if (now - Number(t.pausedAt) >= budgetLeft) {
+      resumeExpiredPause(now);
+      return;
+    }
+    t.pauseUsedMs = used + Math.max(0, now - Number(t.pausedAt));
     t.running = true;
     t.startedAt = now;
+    t.pausedAt = null;
     ensureAudio();
   }
   saveState();
   nativeScheduleTimer();
   updateTimerUI(now);
   syncWakeLock();
+  syncFocusMode();
 }
 
 function saveEarlySession() {
@@ -1971,9 +2072,71 @@ function openBreakDoneDialog(context) {
 
 /* ---------- 计时视图 / 迷你条 ---------- */
 let lastDocumentTitle = '';
+let lastFocusModeLocked = false;
 function setDocumentTitle(value) {
   if (document.title !== value) document.title = value;
   lastDocumentTitle = value;
+}
+
+/** 运行中的专注计时会被历史记录里的哨兵条目护住；暂停/结束后哨兵失效，不再多推历史。 */
+function syncFocusHistory() {
+  try {
+    const current = history.state && typeof history.state === 'object' ? history.state : {};
+    if (isFocusLocked()) {
+      if (current.wmFocusEntry === true) {
+        if (current.wmFocusGuard !== true) history.replaceState({ ...current, wmFocusGuard: true }, '');
+      } else {
+        history.pushState({ ...current, wmFocusEntry: true, wmFocusGuard: true }, '');
+      }
+    } else if (current.wmFocusEntry === true && current.wmFocusGuard === true) {
+      history.replaceState({ ...current, wmFocusGuard: false }, '');
+    }
+  } catch (error) {
+    /* file:// 或受限 WebView 若不允许改历史，仍保留应用内按钮和原生返回拦截。 */
+  }
+}
+
+/** 专注运行中，背景页面和底部导航设为 inert，视觉上只剩计时页可操作。 */
+function syncFocusMode() {
+  const locked = isFocusLocked();
+  document.body.classList.toggle('focus-locked', locked);
+  for (const id of ['views', 'tabbar', 'miniTimer']) {
+    const el = $(id);
+    if (el) el.inert = locked;
+  }
+  if (locked) {
+    const active = document.activeElement;
+    if (active && active !== document.body && !$('timerView').contains(active) && (!$('dialog').open || !$('dialog').contains(active))) active.blur();
+  }
+  const changed = locked !== lastFocusModeLocked;
+  lastFocusModeLocked = locked;
+  if (changed || locked) syncFocusHistory();
+}
+
+/** 运行专注时的离页强提醒：没有悄悄走掉的出口，只有留下或正式结束这一段。 */
+function openFocusLeaveGuard() {
+  if (!isFocusLocked()) return false;
+  if ($('dialog').open && dialogPersistent) return true;
+  const t = state.timer;
+  const sub = subjectById(t.subjectId);
+  openDialog('专注还在继续', `<div class="focus-guard">
+      <span class="focus-guard-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-2.8 8-7 10-4.2-2-7-5.5-7-10V6z"/><path d="M12 8v5M12 16.2h.01"/></svg></span>
+      <p class="focus-guard-lead">要离开这一轮专注吗？</p>
+      <p class="focus-guard-text">计时还在继续，现在走开会打断你的节奏。<br>手滑了，就回到书桌；真的学完了，可以先结束并保存这一段。</p>
+      <div class="focus-guard-task"><span>正在学</span><b>${esc(sub.name)} · ${esc(t.title || '自由学习')}</b></div>
+    </div>
+    <div class="dialog-actions focus-guard-actions">
+      <button type="button" class="btn btn-soft" id="focusLeaveFinish">结束本次学习</button>
+      <button type="button" class="btn btn-primary" id="focusLeaveStay" autofocus>继续专注</button>
+    </div>`, { persistent: true });
+  $('focusLeaveStay').focus();
+  $('focusLeaveStay').addEventListener('click', closeDialog);
+  $('focusLeaveFinish').addEventListener('click', () => {
+    if (!state.timer) { closeDialog(); return; }
+    closeDialog();
+    openEndDialog();
+  });
+  return true;
 }
 
 function openTimerView() {
@@ -1982,6 +2145,7 @@ function openTimerView() {
   syncScrollLock();
   updateTimerUI();
   syncWakeLock();
+  syncFocusMode();
 }
 
 function closeTimerView() {
@@ -1990,6 +2154,7 @@ function closeTimerView() {
   syncScrollLock();
   updateTimerUI();
   syncWakeLock();
+  syncFocusMode();
 }
 
 async function syncWakeLock() {
@@ -2073,8 +2238,25 @@ function updateTimerUI(now = Date.now()) {
   }
   $('timerTaskLabel').textContent = t.phase === 'break' ? '刚刚完成' : '正在学';
   $('timerTaskTitle').textContent = t.title || '自由学习';
-  $('timerToggleBtn').textContent = paused ? '继续' : '暂停';
   $('timerEndBtn').textContent = t.phase === 'break' ? '跳过休息' : '结束';
+  const pauseRemainMs = pauseBudgetRemaining(t, now);
+  const pauseRemainSec = Math.ceil(pauseRemainMs / 1000);
+  const pauseMeter = $('timerPauseMeter');
+  const pauseText = $('timerPauseText');
+  const pauseExhausted = t.running && pauseRemainMs <= 0;
+  if (pauseText) {
+    pauseText.textContent = paused
+      ? `暂停剩余 ${formatClock(pauseRemainSec)} · 到点自动继续`
+      : (pauseExhausted ? '本次暂停已用完 · 计时继续中' : `本次暂停额度 ${formatClock(pauseRemainSec)}`);
+  }
+  if (pauseMeter) {
+    pauseMeter.classList.toggle('is-paused', paused);
+    pauseMeter.classList.toggle('is-empty', pauseExhausted);
+  }
+  const toggleBtn = $('timerToggleBtn');
+  toggleBtn.disabled = pauseExhausted;
+  toggleBtn.textContent = paused ? '继续' : (pauseExhausted ? '暂停已用完' : '暂停');
+  $('timerBackBtn').setAttribute('aria-label', isFocusLocked(t) ? '尝试离开专注，会先提醒' : '返回上一页，计时会继续');
   let frac;
   if (isStop) frac = Math.min(1, elapsedMs / 3600000);
   else frac = Math.max(0, Math.min(1, remainMs / targetMs));
@@ -2532,6 +2714,10 @@ function shiftCalendarMonth(delta) {
 /* ---------- 导航与整体渲染 ---------- */
 function switchView(name, { keepScroll = false } = {}) {
   if (!VIEWS.includes(name)) name = 'today';
+  if (isFocusLocked() && !$('timerView').hidden) {
+    openFocusLeaveGuard();
+    return false;
+  }
   ui.view = name;
   for (const v of VIEWS) {
     const el = $(`view-${v}`);
@@ -2544,6 +2730,7 @@ function switchView(name, { keepScroll = false } = {}) {
     else tab.removeAttribute('aria-current');
   });
   if (!keepScroll) window.scrollTo(0, 0);
+  return true;
 }
 
 function renderAll() {
@@ -2574,6 +2761,9 @@ function tick() {
     if (moved > 0) showToast(`昨天没做完的 ${moved} 项，已经带到今天`);
   }
   const t = state.timer;
+  if (t && !t.running && t.pausedAt && pauseBudgetRemaining(t, now) <= 0) {
+    resumeExpiredPause(now);
+  }
   if (NATIVE && !NATIVE.isForeground()) return;
   if (t && t.running && t.kind !== 'stopwatch') {
     const elapsed = timerElapsedMs(t, now);
@@ -2590,7 +2780,13 @@ function bindEvents() {
   const dlg = $('dialog');
   $('dialogClose').addEventListener('click', closeDialog);
   dlg.addEventListener('click', e => {
-    if (e.target === dlg) closeDialog();
+    if (e.target === dlg && !dialogPersistent) closeDialog();
+  });
+  dlg.addEventListener('cancel', e => {
+    if (dialogPersistent) {
+      e.preventDefault();
+      showToast('还在专注中。想休息一下，可以点「继续专注」后按暂停。', 2800);
+    }
   });
   dlg.addEventListener('close', syncScrollLock);
 
@@ -2731,12 +2927,15 @@ function bindEvents() {
   });
 
   $('miniTimer').addEventListener('click', openTimerView);
-  $('timerBackBtn').addEventListener('click', closeTimerView);
+  $('timerBackBtn').addEventListener('click', () => {
+    if (isFocusLocked()) openFocusLeaveGuard();
+    else closeTimerView();
+  });
   $('timerInfoBtn').addEventListener('click', () => {
     if (NATIVE) {
-      openInfoDialog('计时说明', `每一段计时从「计划」里的一项开始，点开始前可以选择正计时或倒计时；倒计时的分钟数可以每次自定义，并会记住上次的选择。<br><br>点「暂停」或「继续」可以掌控节奏。离开计时页，它也会继续走；页面底部会显示一条小计时条，点它就能回来。<br><br>倒计时到点时会提示并记入学习记录；正计时需要点「结束」来保存。提前结束会先问你保不保存。<br><br>安卓 App 中，倒计时和休息由系统在后台发通知、响铃震动并尝试亮屏，不需要一直亮屏。请到「设置」开启通知、精确闹钟和全屏通知，小米手机还建议允许自启动、把省电策略设为无限制。权限缺失、系统限制或其他应用抢占了提醒时，回应用后会按实际时间补记。`);
+      openInfoDialog('计时说明', `每一段计时从「计划」里的一项开始，开始前可以选正计时或倒计时；倒计时分钟数每次可自定义，并会记住上次的选择。<br><br><b>专注时留在这一页：</b>专注运行中，应用只显示计时页。按返回键或尝试切到其他页面，会弹出「专注还在继续」；可以回到书桌，或选择「结束本次学习」后保存/放弃这一段。休息不锁定，可随时离开。<br><br><b>暂停规则：</b>点「暂停」可短暂离开；每次计时的多次暂停合计最多 3 分钟，暂停期间不计时。这 3 分钟是这一次计时的总额度，不会每次暂停重新给；额度用完会自动回到计时页并继续计时。安卓 App 会在暂停到点时用系统闹钟提醒并尝试带回应用，但能否即时亮屏、提醒仍取决于系统权限与限制。<br><br>正计时需点「结束」保存；倒计时到点自动记入学习记录。倒计时、休息和暂停到点由安卓系统在后台发通知、响铃震动并尝试亮屏，不需要一直亮屏。请到「设置」开启通知、精确闹钟和全屏通知，小米手机还建议允许自启动、省电设为无限制。权限缺失、系统限制或其他应用抢占提醒时，回应用后会按实际时间续上或结算。`);
     } else {
-      openInfoDialog('计时说明', `每一段计时从「计划」里的一项开始，点开始前可以选择正计时或倒计时；倒计时的分钟数可以每次自定义，并会记住上次的选择。<br><br>点「暂停」或「继续」可以掌控节奏。离开计时页，它也会继续走；页面底部会显示一条小计时条，点它就能回来。<br><br>倒计时到点时会提示并记入学习记录；正计时需要点「结束」来保存。提前结束会先问你保不保存。<br><br>手机锁屏或切到别的应用时，浏览器不一定能准时响铃。重要的时候，请让这个页面留在屏幕上。`);
+      openInfoDialog('计时说明', `每一段计时从「计划」里的一项开始，开始前可以选正计时或倒计时；倒计时分钟数每次可自定义，并会记住上次的选择。<br><br><b>专注时留在这一页：</b>专注运行中，应用内只显示计时页；点返回或页面内的其他入口，会弹出「专注还在继续」。可以回到书桌，或选择「结束本次学习」后保存/放弃这一段。休息不锁定，可随时离开。<br><br><b>暂停规则：</b>点「暂停」可短暂离开；每次计时的多次暂停合计最多 3 分钟，暂停期间不计时。额度用完会自动回到计时页并继续计时（离开太久时，以原本应当到期的那一刻为准续上）。<br><br>正计时需点「结束」保存；倒计时到点自动记入学习记录。浏览器地址栏、Home 键、切换应用、关闭标签或锁屏无法被网页锁住；页面在后台时先暂停，回来后按实际时间续上或结算。手机浏览器不一定能准时响铃，重要的时候，请让这个页面留在屏幕上。`);
     }
   });
   $('timerToggleBtn').addEventListener('click', toggleTimer);
@@ -2744,6 +2943,11 @@ function bindEvents() {
     if (!state.timer) return;
     if (state.timer.phase === 'break') skipBreak();
     else openEndDialog();
+  });
+  window.addEventListener('popstate', () => {
+    if (!isFocusLocked()) return;
+    syncFocusHistory();
+    openFocusLeaveGuard();
   });
 
   document.addEventListener('visibilitychange', () => {
@@ -2764,7 +2968,7 @@ function boot() {
   ui.calSelected = today;
   ui.lastDay = today;
   const movedOnBoot = carryOverTasks(today);
-  if (movedOnBoot) saveState();
+  if (movedOnBoot || state.timer) saveState();
 
   bindEvents();
   if (NATIVE) {
@@ -2778,6 +2982,7 @@ function boot() {
   }
   paintTimerHint();
   tick();
+  if (isFocusLocked()) openTimerView();
   setInterval(tick, 250);
   if (movedOnBoot > 0) {
     setTimeout(() => showToast(`有 ${movedOnBoot} 项昨天没做完的任务，已经带到今天`), 350);
