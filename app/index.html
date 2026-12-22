@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./styles.css?v=0.5.1">
+  <link rel="stylesheet" href="./styles.css?v=1.0.0">
   <title>温沐宁</title>
 </head>
 <body>
@@ -61,7 +61,6 @@
           </div>
           <div class="plan-progress" aria-hidden="true"><i id="taskProgressBar"></i></div>
           <div id="todayTasks" class="task-list"></div>
-          <p class="today-flow-hint">今日计划是一份清单，只打勾不计时。要计时，去下面选一项固定计划开始。</p>
           <button type="button" class="primary-btn wide" id="startStudyBtn">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>
             <span>开始学习</span>
@@ -80,10 +79,6 @@
             </div>
             <button type="button" class="plus-btn" id="addPlanBtn" aria-label="添加固定计划" title="添加固定计划">+</button>
           </header>
-          <div class="hint-card">
-            <span class="hint-icon" aria-hidden="true">◎</span>
-            <span>按住左侧手柄上下拖动，可调整分组和计划的顺序。点「开始」可选正计时或倒计时，时长每次都能自己定。</span>
-          </div>
           <div id="planList" class="plan-groups"></div>
         </div>
       </section>
@@ -96,10 +91,10 @@
               <p class="kicker">时间都去哪儿了</p>
               <h1>统计</h1>
             </div>
-            <div class="month-nav" aria-label="统计月份">
-              <button type="button" id="statsPrev" aria-label="上个月">‹</button>
+            <div class="month-nav" id="statsNav" aria-label="统计周期">
+              <button type="button" id="statsPrev" aria-label="上一期">‹</button>
               <span id="statsMonthLabel"></span>
-              <button type="button" id="statsNext" aria-label="下个月">›</button>
+              <button type="button" id="statsNext" aria-label="下一期">›</button>
             </div>
           </header>
 
@@ -117,12 +112,33 @@
           </article>
 
           <div class="range-tabs" id="rangeTabs" role="tablist" aria-label="统计范围">
-            <button type="button" role="tab" data-range="day" aria-selected="false" aria-disabled="true">日</button>
-            <button type="button" role="tab" data-range="week" aria-selected="false" aria-disabled="true">周</button>
-            <button type="button" role="tab" data-range="month" aria-selected="true" class="active">月</button>
-            <button type="button" role="tab" data-range="custom" aria-selected="false" aria-disabled="true">自定义</button>
+            <button type="button" role="tab" data-range="day" aria-selected="true" aria-controls="statsPanel" class="active" tabindex="0">日</button>
+            <button type="button" role="tab" data-range="week" aria-selected="false" aria-controls="statsPanel" tabindex="-1">周</button>
+            <button type="button" role="tab" data-range="month" aria-selected="false" aria-controls="statsPanel" tabindex="-1">月</button>
+            <button type="button" role="tab" data-range="custom" aria-selected="false" aria-controls="statsPanel" tabindex="-1">自定义</button>
           </div>
 
+          <div class="stats-custom card" id="statsCustomPanel" hidden>
+            <form id="statsCustomForm" novalidate>
+              <div class="stats-custom-fields">
+                <label class="stats-date-field" for="statsCustomStart">
+                  <span>开始日期</span>
+                  <input class="text-input stats-date-input" type="date" id="statsCustomStart" name="statsCustomStart" autocomplete="off">
+                </label>
+                <span class="stats-date-sep" aria-hidden="true">至</span>
+                <label class="stats-date-field" for="statsCustomEnd">
+                  <span>结束日期</span>
+                  <input class="text-input stats-date-input" type="date" id="statsCustomEnd" name="statsCustomEnd" autocomplete="off">
+                </label>
+              </div>
+              <div class="stats-custom-actions">
+                <p class="form-error" id="statsCustomError" role="alert" aria-live="polite"></p>
+                <button type="submit" class="btn btn-primary stats-custom-btn" id="statsCustomApply">查看统计</button>
+              </div>
+            </form>
+          </div>
+
+          <div id="statsPanel" role="tabpanel" aria-label="所选时段统计">
           <section class="card stat-card">
             <div class="stat-head">
               <div><h3>学习时长分布</h3><p id="dayChartSub"></p></div>
@@ -133,7 +149,7 @@
 
           <section class="card stat-card">
             <div class="stat-head">
-              <div><h3>各科时长</h3><p id="subjectChartSub">本月占比</p></div>
+              <div><h3>各科时长</h3><p id="subjectChartSub">当天占比</p></div>
               <span class="peak-pill" id="subjectPeak">暂无数据</span>
             </div>
             <div id="subjectChart"></div>
@@ -141,7 +157,7 @@
 
           <section class="card stat-card">
             <div class="stat-head">
-              <div><h3>专注时段</h3><p id="hourChartSub">按开始时间 · 本月</p></div>
+              <div><h3>专注时段</h3><p id="hourChartSub">按开始时间 · 当天</p></div>
               <span class="peak-pill" id="hourPeak">暂无数据</span>
             </div>
             <div id="hourChart"></div>
@@ -149,6 +165,7 @@
 
           <div class="insight-card" id="statsInsight"></div>
           <button type="button" class="text-link" id="allRecordsBtn">查看全部专注记录 <span aria-hidden="true">→</span></button>
+          </div>
         </div>
       </section>
 
@@ -202,10 +219,6 @@
               <button type="button" class="journal-write-btn" id="journalWriteBtn">写今天的记录</button>
             </div>
           </header>
-          <div class="journal-intro">
-            <span class="journal-intro-mark" aria-hidden="true">✎</span>
-            <p>不用写给谁看，也不计分。<br>把今天遇到的事、卡住的题和一点心情，留在这里。</p>
-          </div>
           <div id="journalList" class="journal-list"></div>
         </div>
       </section>
@@ -274,7 +287,7 @@
               <b>温沐宁</b>
               <span>给自己用的小工作台 · 可离线使用</span>
             </div>
-            <span class="version">v0.5.1</span>
+            <span class="version">v1.0.0</span>
           </div>
           <p class="settings-foot">按自己的节奏，慢慢来。</p>
         </div>
@@ -371,7 +384,7 @@
   </dialog>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <noscript><div class="noscript">温沐宁需要开启 JavaScript 才能使用。</div></noscript>
-  <script src="./native.js?v=0.5.1" defer></script>
-  <script src="./app.js?v=0.5.1" defer></script>
+  <script src="./native.js?v=1.0.0" defer></script>
+  <script src="./app.js?v=1.0.0" defer></script>
 </body>
 </html>

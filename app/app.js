@@ -1,6 +1,6 @@
 'use strict';
 
-/* 温沐宁 · v0.5.1 · 数据与交互 */
+/* 温沐宁 · v1.0.0 · 数据与交互 */
 
 const STORAGE_KEY = 'kaoyan-workbench-v1';
 const DATA_VERSION = 2;
@@ -441,8 +441,7 @@ function loadState() {
 let state = loadState();
 let ui = {
   view: 'today',
-  statsYear: new Date().getFullYear(),
-  statsMonth: new Date().getMonth() + 1,
+  ...freshStatsUI(),
   calYear: new Date().getFullYear(),
   calMonth: new Date().getMonth() + 1,
   calSelected: todayStr(),
@@ -604,7 +603,6 @@ function renderToday() {
     $('todayTasks').innerHTML = `<div class="task-empty">
       <span class="empty-mark" aria-hidden="true">+</span>
       <strong>今天还没有安排</strong>
-      <span>把今天想做的几件事列在这里。<br>只打勾，不计时；没做完明天会自动带到今天。</span>
       <button type="button" class="empty-add" data-action="add">＋ 加一项</button>
     </div>`;
   } else {
@@ -985,10 +983,7 @@ function finishPlanSort(e, cancelled = false) {
   try {
     if (drag.captureEl.hasPointerCapture(drag.pointerId)) drag.captureEl.releasePointerCapture(drag.pointerId);
   } catch (error) { /* 指针已结束 */ }
-  if (!drag.moved) {
-    if (!cancelled) showToast('按住左侧手柄上下拖动，可以调整顺序');
-    return;
-  }
+  if (!drag.moved) return;
   if (cancelled) { renderPlan(); return; }
   const order = [...drag.dragEl.parentElement.children]
     .filter(el => el.matches(drag.selector))
@@ -1572,8 +1567,7 @@ async function handleImportFile(file) {
       const today = todayStr();
       ui = {
         view: 'today',
-        statsYear: now.getFullYear(),
-        statsMonth: now.getMonth() + 1,
+        ...freshStatsUI(today),
         calYear: now.getFullYear(),
         calMonth: now.getMonth() + 1,
         calSelected: today,
@@ -2306,12 +2300,138 @@ function dayTotalsMap() {
   return map;
 }
 
-function renderStats() {
-  const y = ui.statsYear;
-  const m = ui.statsMonth;
-  const ym = monthKey(y, m);
-  $('statsMonthLabel').textContent = `${y}年${m}月`;
+const STATS_RANGES = ['day', 'week', 'month', 'custom'];
+const STATS_MAX_CUSTOM_DAYS = 3660;
 
+function freshStatsUI(today = todayStr()) {
+  const anchor = isValidDateStr(today) ? today : dateStr(new Date());
+  return {
+    statsRange: 'day',
+    statsAnchor: anchor,
+    statsCustomStart: addDays(anchor, -6),
+    statsCustomEnd: anchor
+  };
+}
+
+function statsWeekStart(date) {
+  const weekday = parseDate(date).getDay();
+  return addDays(date, -((weekday + 6) % 7));
+}
+
+function statsPeriodInfo() {
+  const today = todayStr();
+  const range = STATS_RANGES.includes(ui.statsRange) ? ui.statsRange : 'day';
+  const anchor = isValidDateStr(ui.statsAnchor) ? ui.statsAnchor : today;
+  let start = anchor;
+  let end = anchor;
+  if (range === 'week') {
+    start = statsWeekStart(anchor);
+    end = addDays(start, 6);
+  } else if (range === 'month') {
+    const d = parseDate(anchor);
+    const y = d.getFullYear();
+    const m = d.getMonth() + 1;
+    start = `${y}-${pad2(m)}-01`;
+    end = `${y}-${pad2(m)}-${pad2(daysInMonth(y, m))}`;
+  } else if (range === 'custom') {
+    let s = ui.statsCustomStart;
+    let e = ui.statsCustomEnd;
+    if (!isValidDateStr(s) || !isValidDateStr(e) || s > e ||
+        dayNumber(e) - dayNumber(s) + 1 > STATS_MAX_CUSTOM_DAYS) {
+      s = addDays(today, -6);
+      e = today;
+    }
+    start = s;
+    end = e;
+  }
+  return { range, anchor: range === 'custom' ? today : anchor, start, end, today, days: dayNumber(end) - dayNumber(start) + 1 };
+}
+
+function statsPeriodLabel(p) {
+  const s = parseDate(p.start);
+  const e = parseDate(p.end);
+  const todayDate = parseDate(p.today);
+  const md = `${s.getMonth() + 1}月${s.getDate()}日`;
+  if (p.range === 'day') {
+    if (p.start === p.today) return `今天 · ${md}`;
+    const withYear = s.getFullYear() === todayDate.getFullYear() ? md : `${s.getFullYear()}年${md}`;
+    return `${withYear} · ${weekdayName(p.start)}`;
+  }
+  if (p.range === 'week') {
+    const span = s.getFullYear() === e.getFullYear()
+      ? `${pad2(s.getMonth() + 1)}.${pad2(s.getDate())}–${pad2(e.getMonth() + 1)}.${pad2(e.getDate())}`
+      : `${s.getFullYear()}.${pad2(s.getMonth() + 1)}.${pad2(s.getDate())}–${e.getFullYear()}.${pad2(e.getMonth() + 1)}.${pad2(e.getDate())}`;
+    const relation = p.start === statsWeekStart(p.today) ? '本周'
+      : p.start === statsWeekStart(addDays(p.today, -7)) ? '上周'
+      : p.start === statsWeekStart(addDays(p.today, 7)) ? '下周' : '';
+    return relation ? `${relation} · ${span}` : span;
+  }
+  if (p.range === 'month') {
+    return `${s.getFullYear()}年${s.getMonth() + 1}月`;
+  }
+  if (p.days === 1) return `${s.getFullYear()}.${pad2(s.getMonth() + 1)}.${pad2(s.getDate())}`;
+  if (s.getFullYear() === e.getFullYear()) {
+    return `${s.getFullYear()}.${pad2(s.getMonth() + 1)}.${pad2(s.getDate())}–${pad2(e.getMonth() + 1)}.${pad2(e.getDate())}`;
+  }
+  return `${s.getFullYear()}.${pad2(s.getMonth() + 1)}.${pad2(s.getDate())}–${e.getFullYear()}.${pad2(e.getMonth() + 1)}.${pad2(e.getDate())}`;
+}
+
+function shiftStatsAnchor(direction) {
+  const p = statsPeriodInfo();
+  if (p.range === 'custom') return;
+  if (p.range === 'day') ui.statsAnchor = addDays(p.anchor, direction);
+  else if (p.range === 'week') ui.statsAnchor = addDays(p.anchor, direction * 7);
+  else if (p.range === 'month') {
+    const d = parseDate(p.anchor);
+    const target = new Date(d.getFullYear(), d.getMonth() + direction, 1, 12);
+    target.setDate(Math.min(d.getDate(), daysInMonth(target.getFullYear(), target.getMonth() + 1)));
+    ui.statsAnchor = dateStr(target);
+  }
+  renderStats();
+}
+
+function setStatsCustomError(message = '') {
+  const el = $('statsCustomError');
+  if (!el) return;
+  el.textContent = message;
+  el.classList.toggle('show', Boolean(message));
+  for (const id of ['statsCustomStart', 'statsCustomEnd']) {
+    const input = $(id);
+    if (!input) continue;
+    if (message) input.setAttribute('aria-invalid', 'true');
+    else input.removeAttribute('aria-invalid');
+  }
+}
+
+function renderStats() {
+  const p = statsPeriodInfo();
+  const { range, start, end, today, days } = p;
+  const startDate = parseDate(start);
+  const y = startDate.getFullYear();
+  const m = startDate.getMonth() + 1;
+  const dcount = daysInMonth(y, m);
+  $('statsMonthLabel').textContent = statsPeriodLabel(p);
+  const navNames = { day: ['上一天', '下一天'], week: ['上一周', '下一周'], month: ['上个月', '下个月'] };
+  $('statsPrev').setAttribute('aria-label', navNames[range] ? navNames[range][0] : '上一期');
+  $('statsNext').setAttribute('aria-label', navNames[range] ? navNames[range][1] : '下一期');
+  $('statsNav').hidden = range === 'custom';
+
+  for (const tab of $('rangeTabs').querySelectorAll('button[data-range]')) {
+    const active = tab.dataset.range === range;
+    tab.classList.toggle('active', active);
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+  }
+  $('statsCustomPanel').hidden = range !== 'custom';
+  if (range === 'custom') {
+    setStatsCustomError('');
+    $('statsCustomStart').value = ui.statsCustomStart;
+    $('statsCustomEnd').value = ui.statsCustomEnd;
+  } else {
+    setStatsCustomError('');
+  }
+
+  /* 累计卡片始终展示全部历史，不受上方统计范围影响。 */
   const totalSecAll = sum(state.sessions.map(s => s.durationSec));
   const split = splitHourMin(totalSecAll);
   $('totalHours').textContent = String(split.h);
@@ -2327,49 +2447,114 @@ function renderStats() {
     $('totalSince').textContent = '还没有记录';
   }
 
-  const monthSessions = state.sessions.filter(s => sessionMonthKey(s) === ym);
-  const monthSec = sum(monthSessions.map(s => s.durationSec));
-  const dcount = daysInMonth(y, m);
+  const rangeSessions = state.sessions.filter(s => {
+    const day = sessionDay(s);
+    return day >= start && day <= end;
+  });
+  const rangeSec = sum(rangeSessions.map(s => s.durationSec));
   const byDay = new Map();
-  for (const s of monthSessions) {
-    const d = Number(sessionDay(s).slice(8, 10));
-    byDay.set(d, (byDay.get(d) || 0) + s.durationSec);
+  for (const s of rangeSessions) {
+    const day = sessionDay(s);
+    byDay.set(day, (byDay.get(day) || 0) + s.durationSec);
   }
-  $('dayChartSub').textContent = `${y}年${m}月 · 每日`;
-  $('monthStatTotal').textContent = formatCompact(monthSec);
-  $('subjectChartSub').textContent = '本月占比';
-  $('hourChartSub').textContent = '按开始时间 · 本月';
+  const words = {
+    day: { scope: '当天', subject: '当天占比', hour: '按开始时间 · 当天', insight: '这一天的小结', empty: '这一天还没有专注记录', emptyLong: '这一天还没有专注记录。从一段 25 分钟的倒计时开始，给自己一个轻松的开头。' },
+    week: { scope: '这一周', subject: '本周占比', hour: '按开始时间 · 本周', insight: '这一周的小结', empty: '这一周还没有专注记录', emptyLong: '这一周还没有专注记录。从一段 25 分钟的倒计时开始，给自己一个轻松的开头。' },
+    month: { scope: '这个月', subject: '本月占比', hour: '按开始时间 · 本月', insight: '这个月的小结', empty: '这个月还没有专注记录', emptyLong: '这个月还没有专注记录。从一段 25 分钟的倒计时开始，给自己一个轻松的开头。' },
+    custom: { scope: '这段时间', subject: '时段占比', hour: '按开始时间 · 所选时段', insight: '这段时间的小结', empty: '这段时间还没有专注记录', emptyLong: '这段时间还没有专注记录。从一段 25 分钟的倒计时开始，给自己一个轻松的开头。' }
+  };
+  const copy = words[range];
+  $('monthStatTotal').textContent = formatCompact(rangeSec);
+  $('subjectChartSub').textContent = copy.subject;
+  $('hourChartSub').textContent = copy.hour;
 
-  /* 每日柱状图 */
-  if (monthSec <= 0) {
-    $('dayChart').innerHTML = `<div class="chart-empty">这个月还没有专注记录</div>`;
-  } else {
-    const maxDay = Math.max(...byDay.values(), 1);
-    const today = todayStr();
-    const bars = [];
-    for (let d = 1; d <= dcount; d++) {
-      const ds = `${ym}-${pad2(d)}`;
-      const sec = byDay.get(d) || 0;
-      const pct = sec > 0 ? Math.max(4, Math.round((sec / maxDay) * 100)) : 0;
-      const cls = ['day-col'];
-      cls.push(sec > 0 ? 'has-data' : 'no-data');
-      if (ds === today) cls.push('today');
-      bars.push(`<div class="${cls.join(' ')}" title="${m}月${d}日 · ${esc(formatCompact(sec))}"><span class="bar" style="height:${pct}%;"></span></div>`);
+  /* 学习时长分布：单日按小时；周 / 月按天；长自定义区间自动合并，最多约 30 根柱。 */
+  const hourly = range === 'day' || (range === 'custom' && days === 1);
+  const compactDate = d => `${d.getMonth() + 1}月${d.getDate()}日`;
+  let chartSub = '';
+  let chartAria = '';
+  if (hourly) {
+    const hours = new Array(24).fill(0);
+    for (const s of rangeSessions) {
+      const ts = Number(s.startedAt) || Number(s.endedAt) || Date.now();
+      hours[new Date(ts).getHours()] += s.durationSec;
     }
-    const labels = [];
-    for (let d = 1; d <= dcount; d++) {
-      if (d === 1 || d === 7 || d === 14 || d === 21 || d === 28) labels.push(`<span style="grid-column:${d};">${d}日</span>`);
-    }
+    const maxHour = Math.max(...hours, 1);
+    const currentHour = start === today ? new Date().getHours() : -1;
+    const bars = hours.map((sec, h) => {
+      const pct = sec > 0 ? Math.max(4, Math.round((sec / maxHour) * 100)) : 0;
+      const cls = ['day-col', sec > 0 ? 'has-data' : 'no-data'];
+      if (h === currentHour) cls.push('today');
+      return `<div class="${cls.join(' ')}" title="${compactDate(startDate)} ${pad2(h)}:00–${pad2(h + 1)}:00 · ${esc(formatCompact(sec))}"><span class="bar" style="height:${pct}%;"></span></div>`;
+    }).join('');
+    const labels = [0, 6, 12, 18].map(h => `<span style="grid-column:${h + 1};">${h}时</span>`).join('');
     $('dayChart').innerHTML = `<div class="day-chart-wrap">
-      <div class="day-bars" role="img" aria-label="${y}年${m}月每日学习时长">${bars.join('')}</div>
-      <div class="day-axis" style="grid-template-columns:repeat(${dcount},minmax(0,1fr));">${labels.join('')}</div>
+      <div class="day-bars" role="img" aria-label="${y}年${m}月${startDate.getDate()}日每小时学习时长">${bars}</div>
+      <div class="day-axis" style="grid-template-columns:repeat(24,minmax(0,1fr));">${labels}</div>
     </div>`;
+    chartSub = start === today ? '今天 · 按小时' : `${compactDate(startDate)} · 按小时`;
+    chartAria = `${y}年${m}月${startDate.getDate()}日每小时学习时长`;
+  } else {
+    const bucketDays = range === 'custom' && days > 31 ? Math.ceil(days / 30) : 1;
+    const buckets = [];
+    for (let offset = 0; offset < days; offset += bucketDays) {
+      const bStart = addDays(start, offset);
+      const span = Math.min(bucketDays, days - offset);
+      const bEnd = addDays(bStart, span - 1);
+      let sec = 0;
+      for (let j = 0; j < span; j++) sec += byDay.get(addDays(bStart, j)) || 0;
+      buckets.push({ start: bStart, end: bEnd, sec });
+    }
+    const maxDay = Math.max(...buckets.map(b => b.sec), 1);
+    const bars = buckets.map(b => {
+      const pct = b.sec > 0 ? Math.max(4, Math.round((b.sec / maxDay) * 100)) : 0;
+      const cls = ['day-col', b.sec > 0 ? 'has-data' : 'no-data'];
+      if (bucketDays === 1 && b.start === today) cls.push('today');
+      const sd = parseDate(b.start);
+      const ed = parseDate(b.end);
+      const when = b.start === b.end
+        ? `${compactDate(sd)} ${weekdayName(b.start)}`
+        : `${compactDate(sd)}–${ed.getMonth() + 1}月${ed.getDate()}日`;
+      return `<div class="${cls.join(' ')}" title="${when} · ${esc(formatCompact(b.sec))}"><span class="bar" style="height:${pct}%;"></span></div>`;
+    }).join('');
+    const labels = [];
+    if (range === 'week') {
+      buckets.forEach((b, i) => labels.push(`<span style="grid-column:${i + 1};text-align:center;">${weekdayName(b.start)}</span>`));
+    } else if (range === 'month') {
+      for (let d = 1; d <= dcount; d++) {
+        if (d === 1 || d === 7 || d === 14 || d === 21 || d === 28) labels.push(`<span style="grid-column:${d};">${d}日</span>`);
+      }
+    } else {
+      const step = buckets.length <= 7 ? 1 : Math.ceil(buckets.length / 5);
+      for (let i = 0; i < buckets.length; i += step) {
+        const bd = parseDate(buckets[i].start);
+        labels.push(`<span style="grid-column:${i + 1};">${bd.getMonth() + 1}/${bd.getDate()}</span>`);
+      }
+    }
+    if (range === 'week') {
+      chartSub = '周一至周日 · 每日';
+      chartAria = `${formatDots(start)}至${formatDots(end)}每日学习时长`;
+    } else if (range === 'month') {
+      chartSub = `${y}年${m}月 · 每日`;
+      chartAria = `${y}年${m}月每日学习时长`;
+    } else {
+      chartSub = bucketDays === 1 ? `共 ${days} 天 · 每日` : `共 ${days} 天 · 每 ${bucketDays} 天汇总`;
+      chartAria = `${formatDots(start)}至${formatDots(end)}学习时长`;
+    }
+    $('dayChart').innerHTML = rangeSec <= 0
+      ? `<div class="chart-empty">${copy.empty}</div>`
+      : `<div class="day-chart-wrap">
+          <div class="day-bars${buckets.length <= 10 ? ' sparse' : ''}" role="img" aria-label="${chartAria}">${bars}</div>
+          <div class="day-axis" style="grid-template-columns:repeat(${buckets.length},minmax(0,1fr));">${labels.join('')}</div>
+        </div>`;
   }
+  $('dayChartSub').textContent = chartSub;
+  if (rangeSec <= 0) $('dayChart').innerHTML = `<div class="chart-empty">${copy.empty}</div>`;
 
   /* 各科占比 */
   const subjectTotals = state.subjects.map(sub => ({
     subject: sub,
-    sec: sum(monthSessions.filter(s => s.subjectId === sub.id).map(s => s.durationSec))
+    sec: sum(rangeSessions.filter(s => s.subjectId === sub.id).map(s => s.durationSec))
   })).filter(x => x.sec > 0);
   let topSubject = null;
   for (const x of subjectTotals) {
@@ -2377,13 +2562,13 @@ function renderStats() {
   }
   $('subjectPeak').textContent = topSubject ? `${topSubject.subject.name}最多` : '暂无数据';
   if (!subjectTotals.length) {
-    $('subjectChart').innerHTML = `<div class="chart-empty">这个月还没有各科记录</div>`;
+    $('subjectChart').innerHTML = `<div class="chart-empty">${copy.empty.replace('专注记录', '各科记录')}</div>`;
   } else {
     const pieR = 46;
     const pieC = 2 * Math.PI * pieR;
     let offset = 0;
     const slices = subjectTotals.map(x => {
-      const frac = x.sec / monthSec;
+      const frac = x.sec / rangeSec;
       const pct = Math.round(frac * 100);
       const len = frac * pieC;
       const color = subjectStyle(x.subject).color;
@@ -2391,10 +2576,13 @@ function renderStats() {
       offset += len;
       return seg;
     }).join('');
-    const topPct = Math.round((topSubject.sec / monthSec) * 100);
-    const summary = subjectTotals.map(x => `${x.subject.name} ${Math.round((x.sec / monthSec) * 100)}%`).join('，');
+    const topPct = Math.round((topSubject.sec / rangeSec) * 100);
+    const summary = subjectTotals.map(x => `${x.subject.name} ${Math.round((x.sec / rangeSec) * 100)}%`).join('，');
+    const scopePrefix = range === 'day' ? `${y}年${m}月${startDate.getDate()}日`
+      : range === 'week' ? `${formatDots(start)}至${formatDots(end)}`
+      : range === 'month' ? `${y}年${m}月` : `${formatDots(start)}至${formatDots(end)}所选时段`;
     $('subjectChart').innerHTML = `<div class="subject-donut-layout">
-      <div class="subject-pie" role="img" aria-label="${y}年${m}月各科时长占比：${esc(summary)}">
+      <div class="subject-pie" role="img" aria-label="${scopePrefix}各科时长占比：${esc(summary)}">
         <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="${pieR}" fill="none" stroke="#f0ece1" stroke-width="18"></circle>${slices}</svg>
         <div class="pie-center" aria-hidden="true"><strong>${topPct}%</strong><span>${esc(topSubject.subject.name)}</span></div>
       </div>
@@ -2403,16 +2591,16 @@ function renderStats() {
           const st = subjectStyle(x.subject);
           return `<div class="pie-legend-item" title="${esc(x.subject.name)}：${esc(formatCompact(x.sec))}">
             <span class="pie-name"><i style="background:${st.color};"></i>${esc(x.subject.name)}</span>
-            <span class="pie-val"><strong>${Math.round((x.sec / monthSec) * 100)}%</strong><small>${esc(formatCompact(x.sec))}</small></span>
+            <span class="pie-val"><strong>${Math.round((x.sec / rangeSec) * 100)}%</strong><small>${esc(formatCompact(x.sec))}</small></span>
           </div>`;
         }).join('')}
       </div>
     </div>`;
   }
 
-  /* 专注时段（按开始时间，每 2 小时一栏） */
+  /* 专注时段（按开始时间，每 2 小时一栏；跟随所选统计周期） */
   const hours = new Array(12).fill(0);
-  for (const s of monthSessions) {
+  for (const s of rangeSessions) {
     const h = new Date(Number(s.startedAt) || Number(s.endedAt)).getHours();
     hours[Math.floor(h / 2)] += s.durationSec;
   }
@@ -2422,11 +2610,11 @@ function renderStats() {
   }
   const binLabel = i => `${pad2(i * 2)}–${pad2(i * 2 + 2)}`;
   $('hourPeak').textContent = peakBin >= 0 ? `${binLabel(peakBin)} 点最多` : '暂无数据';
-  if (monthSec <= 0) {
+  if (rangeSec <= 0) {
     $('hourChart').innerHTML = `<div class="chart-empty">开始专注后，这里会显示你最常在哪些时段学习</div>`;
   } else {
     const maxHour = Math.max(...hours, 1);
-    $('hourChart').innerHTML = `<div class="hour-bars" role="img" aria-label="${y}年${m}月专注时段分布">
+    $('hourChart').innerHTML = `<div class="hour-bars" role="img" aria-label="${chartAria} · 专注时段分布">
         ${hours.map((sec, i) => `<div class="hour-col ${i === peakBin ? 'peak' : ''}" title="${binLabel(i)} 点 · ${esc(formatCompact(sec))}"><span style="height:${sec > 0 ? Math.max(7, Math.round((sec / maxHour) * 100)) : 2}%;"></span></div>`).join('')}
       </div>
       <div class="hour-axis" aria-hidden="true">${hours.map((_, i) => `<span>${i % 2 === 0 ? pad2(i * 2) : ''}</span>`).join('')}</div>`;
@@ -2434,19 +2622,19 @@ function renderStats() {
 
   /* 小结 */
   let insightText;
-  if (monthSec <= 0) {
-    insightText = '这个月还没有专注记录。从一段 25 分钟的倒计时开始，给自己一个轻松的开头。';
+  if (rangeSec <= 0) {
+    insightText = copy.emptyLong;
   } else {
     const parts = [];
     if (topSubject) parts.push(`${topSubject.subject.name} 学得最多`);
     if (peakBin >= 0) parts.push(`${binLabel(peakBin)} 点最常开始学习`);
     insightText = parts.join('，') + '。';
-    const streak = currentStreak();
+    const streak = start <= today && today <= end ? currentStreak() : 0;
     if (streak > 0) insightText += `已经连续打卡 ${streak} 天，`;
     insightText += '按自己的节奏继续。';
   }
   $('statsInsight').innerHTML = `<span class="insight-badge" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2.8l2.6 5.8 6.3.7-4.7 4.3 1.3 6.2-5.5-3.1-5.5 3.1 1.3-6.2L3.1 9.3l6.3-.7z"/></svg></span>
-    <div class="insight-main"><strong>这个月的小结</strong><p>${esc(insightText)}</p></div>`;
+    <div class="insight-main"><strong>${copy.insight}</strong><p>${esc(insightText)}</p></div>`;
 }
 
 function recordRowHtml(s) {
@@ -2509,7 +2697,6 @@ function renderJournal() {
     $('journalList').innerHTML = `<div class="journal-empty">
       <span class="journal-empty-mark" aria-hidden="true">✎</span>
       <strong>今天，有什么想记下的？</strong>
-      <p>一句话也行：今天学了什么、哪里卡住了、心情怎么样。<br>不用写得多好，留给以后的自己看。</p>
       <span class="journal-empty-date">${Number(today.slice(5, 7))}月${Number(today.slice(8, 10))}日 · ${weekdayName(today)}</span>
     </div>`;
     return;
@@ -2767,8 +2954,7 @@ function tick() {
     ui.lastDay = today;
     const moved = carryOverTasks(today);
     const d = new Date();
-    ui.statsYear = d.getFullYear();
-    ui.statsMonth = d.getMonth() + 1;
+    Object.assign(ui, freshStatsUI(today));
     ui.calYear = d.getFullYear();
     ui.calMonth = d.getMonth() + 1;
     ui.calSelected = today;
@@ -2871,26 +3057,54 @@ function bindEvents() {
   window.addEventListener('pointercancel', e => finishPlanSort(e, true));
   window.addEventListener('blur', () => { if (planSort) finishPlanSort(null, true); });
 
-  $('statsPrev').addEventListener('click', () => {
-    let m = ui.statsMonth - 1;
-    let y = ui.statsYear;
-    if (m < 1) { m = 12; y--; }
-    ui.statsMonth = m;
-    ui.statsYear = y;
-    renderStats();
-  });
-  $('statsNext').addEventListener('click', () => {
-    let m = ui.statsMonth + 1;
-    let y = ui.statsYear;
-    if (m > 12) { m = 1; y++; }
-    ui.statsMonth = m;
-    ui.statsYear = y;
-    renderStats();
-  });
+  $('statsPrev').addEventListener('click', () => shiftStatsAnchor(-1));
+  $('statsNext').addEventListener('click', () => shiftStatsAnchor(1));
   $('rangeTabs').addEventListener('click', e => {
     const btn = e.target.closest('button[data-range]');
-    if (!btn || btn.classList.contains('active')) return;
-    showToast('目前先按月统计，日 / 周 / 自定义以后再加。', 2400);
+    if (!btn) return;
+    if (ui.statsRange !== btn.dataset.range) {
+      ui.statsRange = btn.dataset.range;
+      renderStats();
+    }
+  });
+  $('rangeTabs').addEventListener('keydown', e => {
+    const current = e.target.closest('button[data-range]');
+    if (!current) return;
+    const tabs = [...$('rangeTabs').querySelectorAll('button[data-range]')];
+    const index = tabs.indexOf(current);
+    let next = index;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (index + 1) % tabs.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (index - 1 + tabs.length) % tabs.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = tabs.length - 1;
+    else return;
+    e.preventDefault();
+    tabs[next].focus();
+    tabs[next].click();
+  });
+  $('statsCustomStart').addEventListener('input', () => setStatsCustomError(''));
+  $('statsCustomEnd').addEventListener('input', () => setStatsCustomError(''));
+  $('statsCustomForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const start = $('statsCustomStart').value;
+    const end = $('statsCustomEnd').value;
+    if (!isValidDateStr(start) || !isValidDateStr(end)) {
+      setStatsCustomError('请选择开始日期和结束日期。');
+      return;
+    }
+    if (start > end) {
+      setStatsCustomError('开始日期不能晚于结束日期，请重新选择。');
+      return;
+    }
+    if (dayNumber(end) - dayNumber(start) + 1 > STATS_MAX_CUSTOM_DAYS) {
+      setStatsCustomError('自定义范围最长 10 年，请缩小日期范围。');
+      return;
+    }
+    setStatsCustomError('');
+    ui.statsCustomStart = start;
+    ui.statsCustomEnd = end;
+    ui.statsRange = 'custom';
+    renderStats();
   });
   $('allRecordsBtn').addEventListener('click', () => openRecordsDialog());
 
@@ -2979,8 +3193,9 @@ function bindEvents() {
 function boot() {
   const now = new Date();
   const today = todayStr();
-  ui.statsYear = ui.calYear = now.getFullYear();
-  ui.statsMonth = ui.calMonth = now.getMonth() + 1;
+  Object.assign(ui, freshStatsUI(today));
+  ui.calYear = now.getFullYear();
+  ui.calMonth = now.getMonth() + 1;
   ui.calSelected = today;
   ui.lastDay = today;
   const movedOnBoot = carryOverTasks(today);

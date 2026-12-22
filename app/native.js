@@ -1,6 +1,6 @@
 'use strict';
 
-/* 温沐宁 · v0.5.1 · 安卓原生桥接层
+/* 温沐宁 · v1.0.0 · 安卓原生桥接层
  * 在浏览器/PWA 中 NativeApp.available === false，所有调用都会安全跳过。
  * 只有本地打包的 Android WebView 才注入 window.AndroidHost。
  */
