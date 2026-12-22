@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./styles.css?v=0.3.0">
+  <link rel="stylesheet" href="./styles.css?v=0.4.0">
   <title>考研工作台</title>
 </head>
 <body>
@@ -249,6 +249,8 @@
             </button>
           </div>
 
+          <div class="card native-reminder-card" id="androidReminderSlot" hidden></div>
+
           <p class="section-label">科目 <span class="section-note">点一个科目可以改名或换颜色</span></p>
           <div class="card subject-card">
             <div id="subjectChips" class="subject-chips"></div>
@@ -264,7 +266,7 @@
             </button>
           </div>
           <input type="file" id="importFile" accept=".json,application/json" hidden>
-          <div class="data-note">学习记录、今日清单和每日记录，都只保存在这台设备的浏览器里。<br>清理浏览器数据前，记得先导出备份。</div>
+          <div class="data-note">学习记录、今日清单和每日记录，都只保存在这台设备里。<br>卸载或清理应用数据前，记得先导出备份。</div>
 
           <p class="section-label">关于</p>
           <div class="card about-card">
@@ -272,7 +274,7 @@
               <b>考研工作台</b>
               <span>给自己用的小工作台 · 可离线使用</span>
             </div>
-            <span class="version">v0.3.0</span>
+            <span class="version">v0.4.0</span>
           </div>
           <p class="settings-foot">按自己的节奏，慢慢来。</p>
         </div>
@@ -365,6 +367,7 @@
   </dialog>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <noscript><div class="noscript">考研工作台需要开启 JavaScript 才能使用。</div></noscript>
-  <script src="./app.js?v=0.3.0" defer></script>
+  <script src="./native.js?v=0.4.0" defer></script>
+  <script src="./app.js?v=0.4.0" defer></script>
 </body>
 </html>

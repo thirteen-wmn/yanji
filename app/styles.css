@@ -1,4 +1,4 @@
-/* 考研工作台 · v0.2
+/* 考研工作台 · v0.4
    暖纸色底，墨绿为主色，琥珀用来标记「此刻正在发生的事」。 */
 
 :root {
@@ -1023,6 +1023,29 @@ textarea.text-input { min-height: 72px; height: auto; padding: 10px 12px; resize
 .text-input.journal-textarea { display: block; height: auto; min-height: 132px; padding: 10px 11px; line-height: 1.8; font-size: 13px; resize: vertical; }
 .journal-input-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #8c988e; font-size: 9.5px; line-height: 1.45; }
 .journal-input-foot span:last-child { flex-shrink: 0; font-family: var(--font-num); font-size: 10px; font-variant-numeric: tabular-nums; }
+
+/* ---------- 安卓系统提醒 ---------- */
+.native-reminder-card { margin-top: 10px; padding: 12px 13px; border-radius: 15px; background: #f9faf4; border: 1px solid #e1e8dd; }
+.native-reminder-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.native-reminder-head > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.native-reminder-head b { font-size: 13px; font-weight: 700; }
+.native-reminder-head small { font-size: 10px; color: var(--muted); line-height: 1.6; }
+.native-badge { flex-shrink: 0; padding: 3px 8px; border-radius: 99px; font-size: 10px; font-weight: 700; line-height: 1.4; white-space: nowrap; }
+.native-badge.ready { background: #dcefe1; color: #245a48; }
+.native-badge.warn { background: #f8e4c8; color: #8a5721; }
+.native-check-list { display: grid; gap: 5px; margin: 10px 0 9px; padding: 8px 9px; border-radius: 11px; background: #f1f0e6; }
+.native-check-list li { display: flex; align-items: center; gap: 7px; font-size: 11px; line-height: 1.5; }
+.native-check-mark { display: grid; place-items: center; flex: 0 0 auto; width: 16px; height: 16px; border-radius: 50%; font-size: 10px; font-weight: 800; }
+.is-ok .native-check-mark { background: #dcefe1; color: #245a48; }
+.is-missing .native-check-mark { background: #f8e4c8; color: #8a5721; }
+.native-check-label { font-weight: 600; color: #334c40; }
+.native-check-list small { margin-left: auto; text-align: right; color: var(--muted); font-size: 9.5px; }
+.is-missing small { color: #8a5721; }
+.native-reminder-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.btn-small { min-height: 34px; padding: 0 10px; border-radius: 10px; font-size: 11px; flex: none; }
+.native-reminder-card .btn-soft { background: #e7efe9; color: #315845; }
+.native-reminder-note { margin-top: 9px; color: #7e847b; font-size: 9.5px; line-height: 1.7; }
+.native-reminder-note + .native-reminder-note { border-top: 1px solid #e8e3d6; padding-top: 8px; margin-top: 7px; }
 
 /* 六项底部导航：图标与文字在窄屏上也保持清楚 */
 .tabbar { grid-template-columns: repeat(6, minmax(0, 1fr)); padding-left: 4px; padding-right: 4px; }

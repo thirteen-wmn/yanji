@@ -1,6 +1,16 @@
 # Local preview artifacts and Chrome test profiles
 .preview/
 .dsh-acl-recovery/
+.tools/
+android/local.properties
+android/keystore.properties
+*.jks
+*.keystore
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/assets/www/
+native-dist/
 
 # Personal learning data exports: never publish these
 考研工作台备份-*.json

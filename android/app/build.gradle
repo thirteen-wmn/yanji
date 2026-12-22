@@ -1,0 +1,68 @@
+plugins {
+    id 'com.android.application'
+}
+
+def repoRoot = rootProject.projectDir.parentFile
+def webRoot = new File(repoRoot, 'app')
+def webAssetDir = layout.projectDirectory.dir('src/main/assets/www')
+
+// 网页版和安卓版共用同一份前端源码，避免两边功能分叉。
+// 这里只把运行所需的静态文件同步进 APK；原始文件仍归 app/ 管理。
+tasks.register('syncWebAssets', Sync) {
+    from(webRoot) {
+        include 'index.html', 'styles.css', 'app.js', 'native.js', 'manifest.webmanifest'
+        include 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'
+    }
+    into webAssetDir
+}
+
+tasks.named('preBuild').configure {
+    dependsOn tasks.named('syncWebAssets')
+}
+
+android {
+    namespace 'io.github.thirteenwmn.yanji'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'io.github.thirteenwmn.yanji'
+        minSdk 26
+        targetSdk 34
+        versionCode 4
+        versionName '0.4.0'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix '.debug'
+            versionNameSuffix '-debug'
+        }
+        release {
+            minifyEnabled false
+            shrinkResources false
+            if (rootProject.file('keystore.properties').exists()) {
+                def props = new Properties()
+                rootProject.file('keystore.properties').withInputStream { props.load(it) }
+                signingConfigs {
+                    release {
+                        storeFile rootProject.file(props['storeFile'])
+                        storePassword props['storePassword']
+                        keyAlias props['keyAlias']
+                        keyPassword props['keyPassword']
+                    }
+                }
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    lint {
+        abortOnError true
+        checkReleaseBuilds true
+    }
+}

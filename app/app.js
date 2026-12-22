@@ -1,12 +1,16 @@
 'use strict';
 
-/* 考研工作台 · v0.3 · 数据与交互 */
+/* 考研工作台 · v0.4 · 数据与交互 */
 
 const STORAGE_KEY = 'kaoyan-workbench-v1';
 const DATA_VERSION = 2;
 const VIEWS = ['today', 'plan', 'stats', 'calendar', 'journal', 'settings'];
 const CIRC = 2 * Math.PI * 104;
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const NATIVE = window.NativeApp && window.NativeApp.available ? window.NativeApp : null;
+let wakeLockWarning = '';
+let nativeStatusCache = null;
+let nativeScheduleWarning = '';
 
 const QUOTES = [
   { text: '锲而不舍，金石可镂。', source: '《荀子·劝学》' },
@@ -1121,7 +1125,144 @@ function renderSettings() {
     const st = subjectStyle(s);
     return `<button type="button" class="subject-pill" data-subject="${esc(s.id)}" style="background:${st.soft};color:${st.ink};--pill-color:${st.color};">${esc(s.name)}</button>`;
   }).join('') + `<button type="button" class="subject-pill add" data-action="add-subject">＋ 添加科目</button>`;
+  if (NATIVE) renderNativeReminder();
 }
+
+/* ---------- 安卓系统提醒 ---------- */
+function nativeReminderReady(s) {
+  return !!(s && s.notifications && s.channelEnabled && s.exactAlarm && s.fullScreen && s.batteryUnrestricted);
+}
+
+function refreshNativeStatus() {
+  if (!NATIVE) return null;
+  try {
+    nativeStatusCache = NATIVE.status();
+  } catch (error) {
+    nativeStatusCache = null;
+  }
+  return nativeStatusCache;
+}
+
+function renderNativeReminder() {
+  const slot = $('androidReminderSlot');
+  if (!slot) return;
+  if (!NATIVE) {
+    slot.hidden = true;
+    slot.innerHTML = '';
+    return;
+  }
+  slot.hidden = false;
+  const s = nativeStatusCache || refreshNativeStatus();
+  if (!s) {
+    slot.innerHTML = `<div class="native-reminder-head"><div><b>锁屏后台提醒</b><small>暂时读不到系统权限状态，请重试。</small></div></div>
+      <div class="native-reminder-actions"><button type="button" class="btn btn-soft btn-small" data-native-action="refresh">重新检查</button></div>`;
+    return;
+  }
+  const checks = [
+    { ok: !!(s.notifications && s.channelEnabled), label: '通知与提醒渠道', missing: s.notifications ? '提醒渠道未开启' : '通知未开启', action: 'notifications', button: s.notificationPermission ? '打开通知设置' : '允许通知' },
+    { ok: !!s.exactAlarm, label: '精确闹钟', missing: '到点提醒可能延迟', action: 'exact', button: '开启精确闹钟' },
+    { ok: !!s.fullScreen, label: '全屏通知（亮屏提醒）', missing: '到点可能不会亮屏', action: 'fullscreen', button: '允许全屏通知' },
+    { ok: !!s.batteryUnrestricted, label: '省电策略：无限制', missing: '锁屏后可能被延迟', action: 'battery', button: '设为无限制' }
+  ];
+  const ready = checks.every(c => c.ok);
+  const missingButtons = checks.filter(c => !c.ok).map(c => `<button type="button" class="btn btn-soft btn-small" data-native-action="${c.action}">${c.button}</button>`).join('');
+  const xiaomiNote = s.xiaomi
+    ? '<p class="native-reminder-note">小米 / 红米手机，建议再到系统设置里允许「自启动」，并把省电策略设为「无限制」。系统清理后台后能否保活，以手机实际表现为准。</p>'
+    : '<p class="native-reminder-note">部分手机还会限制后台自启动。重启手机后，已设置的倒计时会尝试恢复。</p>';
+  slot.innerHTML = `<div class="native-reminder-head">
+      <div><b>锁屏后台提醒</b><small>${ready ? '倒计时到点，系统会发通知、响铃震动并尝试亮屏。' : '还有系统权限没开，到点可能无法按时提醒或亮屏。'}</small></div>
+      <span class="native-badge ${ready ? 'ready' : 'warn'}">${ready ? '已就绪' : '需设置'}</span>
+    </div>
+    <ul class="native-check-list">${checks.map(c => `<li class="${c.ok ? 'is-ok' : 'is-missing'}"><span class="native-check-mark" aria-hidden="true">${c.ok ? '✓' : '!'}</span><span class="native-check-label">${c.label}</span><small>${c.ok ? '已开启' : c.missing}</small></li>`).join('')}</ul>
+    <div class="native-reminder-actions">${missingButtons}
+      <button type="button" class="btn btn-ghost btn-small" data-native-action="autostart">自启动设置</button>
+      <button type="button" class="btn btn-ghost btn-small" data-native-action="details">应用信息</button>
+      <button type="button" class="btn btn-ghost btn-small" data-native-action="refresh">重新检查</button>
+    </div>
+    ${xiaomiNote}
+    <p class="native-reminder-note">仅安卓 App 的倒计时和休息会由系统提醒；正计时请在结束时手动保存。省电策略可能因手机系统不同而不准，以实际通知为准。</p>`;
+}
+
+function paintTimerHint(t = state.timer) {
+  const hint = $('timerHint');
+  if (!hint) return;
+  let text;
+  if (NATIVE) {
+    if (!t) text = '倒计时在后台也会提醒；回应用后按实际时长结算。';
+    else if (nativeScheduleWarning) text = nativeScheduleWarning;
+    else if (!t.running) text = t.phase === 'break' ? '休息已暂停 · 点「继续」接着计时' : '已暂停 · 点「继续」接着学';
+    else if (t.phase !== 'break' && t.kind === 'stopwatch') text = '正计时不会到点提醒 · 结束时记得保存';
+    else if (nativeReminderReady(nativeStatusCache)) text = t.phase === 'break' ? '休息结束由系统提醒并尝试亮屏 · 可安心息屏' : '到点由系统提醒并尝试亮屏 · 可安心息屏';
+    else text = '后台提醒权限未完整开启 · 请到「设置」检查安卓提醒';
+  } else if (!t) {
+    text = '屏幕会保持常亮 · 到点有提示音';
+  } else if (wakeLockWarning) {
+    text = wakeLockWarning;
+  } else if (!t.running) {
+    text = '已暂停 · 继续后会重新尝试保持屏幕常亮';
+  } else if (t.phase !== 'break' && t.kind === 'stopwatch') {
+    text = '正计时不会到点提醒 · 结束时记得保存';
+  } else {
+    text = '屏幕会保持常亮 · 到点有提示音';
+  }
+  if (hint.textContent !== text) hint.textContent = text;
+}
+
+function nativeScheduleTimer({ quiet = false } = {}) {
+  if (!NATIVE) return;
+  const t = state.timer;
+  const needsReminder = t && t.running && (t.phase === 'break' || t.kind === 'target') && t.targetSec > 0;
+  if (!needsReminder) {
+    NATIVE.cancelCountdown();
+    nativeScheduleWarning = '';
+    return;
+  }
+  const now = Date.now();
+  const remainMs = Math.max(0, t.targetSec * 1000 - timerElapsedMs(t, now));
+  if (remainMs <= 0) {
+    NATIVE.cancelCountdown();
+    nativeScheduleWarning = '';
+    return;
+  }
+  const sub = subjectById(t.subjectId);
+  const title = t.phase === 'break' ? '休息结束' : '专注时间到';
+  const body = t.phase === 'break'
+    ? `${sub.name} · ${t.title || '自由学习'} · 休息结束，回来继续吧`
+    : `${sub.name} · ${t.title || '自由学习'} · 已完成 ${formatCompact(Math.max(1, Math.round(t.targetSec)))}`;
+  const result = NATIVE.scheduleCountdown(now + remainMs, title, body);
+  if (!result || !result.ok) {
+    nativeScheduleWarning = '系统提醒未能设置 · 回到应用时会按实际时间结算';
+    if (!quiet) showToast(nativeScheduleWarning, 4200);
+    return;
+  }
+  nativeScheduleWarning = '';
+  if (result.mode === 'inexact' && !quiet) {
+    showToast('系统只允许近似提醒，锁屏后可能延迟；请到「设置」开启精确闹钟。', 4200);
+  }
+}
+
+window.refreshNativeReminderUI = function () {
+  if (!NATIVE) return;
+  refreshNativeStatus();
+  renderNativeReminder();
+  paintTimerHint();
+};
+
+window.__nativeHandleBack = function () {
+  if ($('dialog').open) {
+    closeDialog();
+    return 'handled';
+  }
+  if (!$('timerView').hidden) {
+    closeTimerView();
+    return 'handled';
+  }
+  if (ui.view !== 'today') {
+    switchView('today');
+    return 'handled';
+  }
+  return 'exit';
+};
 
 function openExamDialog() {
   openDialog('考试日期', `<form id="examForm" class="form-stack" novalidate>
@@ -1294,12 +1435,19 @@ function exportBackup() {
     exportedAt: new Date().toISOString(),
     data
   };
+  const fileName = `考研工作台备份-${todayStr()}.json`;
+  const text = JSON.stringify(payload, null, 2);
+  if (NATIVE) {
+    if (NATIVE.saveBackup(fileName, text)) showToast('请选择备份文件的保存位置…', 1800);
+    else showToast('无法打开保存位置，请再试一次。', 2800);
+    return;
+  }
   try {
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const blob = new Blob([text], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `考研工作台备份-${todayStr()}.json`;
+    a.download = fileName;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -1354,6 +1502,7 @@ async function handleImportFile(file) {
     confirmLabel: '恢复备份',
     danger: true,
     onConfirm: () => {
+      if (NATIVE) NATIVE.cancelCountdown();
       state = incoming;
       const now = new Date();
       const today = todayStr();
@@ -1606,6 +1755,7 @@ function startTimer(ctx, kind, targetSec) {
     returnView: ui.view
   };
   ensureAudio();
+  nativeScheduleTimer();
   saveState();
   renderAll();
   openTimerView();
@@ -1630,6 +1780,11 @@ function addSessionFromTimer(t, { endedAt, durationSec, kind }) {
 }
 
 function completeFocus(t) {
+  const nativeAlerted = NATIVE ? NATIVE.consumeDeliveredAlert() : false;
+  if (NATIVE) {
+    NATIVE.cancelCountdown();
+    nativeScheduleWarning = '';
+  }
   const targetMs = t.targetSec * 1000;
   const endedAt = t.running && t.startedAt ? t.startedAt + Math.max(0, targetMs - t.accumulatedMs) : Date.now();
   const durationSec = Math.max(1, Math.round(targetMs / 1000));
@@ -1638,19 +1793,28 @@ function completeFocus(t) {
   saveState();
   closeTimerView();
   renderAll();
-  playChime(2);
-  vibrate([130, 70, 130]);
+  if (!nativeAlerted) {
+    playChime(2);
+    vibrate([130, 70, 130]);
+  }
   openFocusDoneDialog(t, durationSec);
 }
 
 function completeBreak(t) {
+  const nativeAlerted = NATIVE ? NATIVE.consumeDeliveredAlert() : false;
+  if (NATIVE) {
+    NATIVE.cancelCountdown();
+    nativeScheduleWarning = '';
+  }
   const context = { subjectId: t.subjectId, planId: t.planId, taskId: t.taskId, title: t.title, planTitle: t.planTitle, kind: t.kind };
   state.timer = null;
   saveState();
   closeTimerView();
   renderAll();
-  playChime(1);
-  vibrate([100]);
+  if (!nativeAlerted) {
+    playChime(1);
+    vibrate([100]);
+  }
   openBreakDoneDialog(context);
 }
 
@@ -1673,6 +1837,7 @@ function startBreakTimer(t) {
     sessionStartedAt: now,
     returnView: ui.view
   };
+  nativeScheduleTimer();
   saveState();
   renderAll();
   openTimerView();
@@ -1692,6 +1857,7 @@ function toggleTimer() {
     ensureAudio();
   }
   saveState();
+  nativeScheduleTimer();
   updateTimerUI(now);
   syncWakeLock();
 }
@@ -1703,6 +1869,7 @@ function saveEarlySession() {
   const durationSec = Math.max(1, Math.round(timerElapsedMs(t, now) / 1000));
   addSessionFromTimer(t, { endedAt: now, durationSec, kind: t.kind });
   state.timer = null;
+  if (NATIVE) NATIVE.cancelCountdown();
   saveState();
   closeTimerView();
   renderAll();
@@ -1712,6 +1879,7 @@ function saveEarlySession() {
 function discardTimer() {
   if (!state.timer) return;
   state.timer = null;
+  if (NATIVE) NATIVE.cancelCountdown();
   saveState();
   closeTimerView();
   renderAll();
@@ -1721,6 +1889,7 @@ function discardTimer() {
 function skipBreak() {
   if (!state.timer) return;
   state.timer = null;
+  if (NATIVE) NATIVE.cancelCountdown();
   saveState();
   closeTimerView();
   renderAll();
@@ -1824,11 +1993,20 @@ function closeTimerView() {
 }
 
 async function syncWakeLock() {
+  if (NATIVE) {
+    paintTimerHint();
+    return;
+  }
   try {
     const should = !$('timerView').hidden && state.timer && state.timer.running;
-    if (should && !wakeLock && 'wakeLock' in navigator) {
-      wakeLock = await navigator.wakeLock.request('screen');
-      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    if (should && !wakeLock) {
+      if ('wakeLock' in navigator) {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLockWarning = '';
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      } else {
+        wakeLockWarning = '这个浏览器可能无法保持屏幕常亮，请留意剩余时间';
+      }
     } else if (!should && wakeLock) {
       const old = wakeLock;
       wakeLock = null;
@@ -1836,9 +2014,9 @@ async function syncWakeLock() {
     }
   } catch (error) {
     wakeLock = null;
-    const hint = $('timerHint');
-    if (hint) hint.textContent = '屏幕保持常亮暂时不可用，请留意剩余时间';
+    wakeLockWarning = '屏幕保持常亮暂时不可用，请留意剩余时间';
   }
+  paintTimerHint();
 }
 
 function updateTimerUI(now = Date.now()) {
@@ -1846,6 +2024,7 @@ function updateTimerUI(now = Date.now()) {
   const tv = $('timerView');
   const mini = $('miniTimer');
   document.body.classList.toggle('has-mini', !!t);
+  paintTimerHint(t);
   if (!t) {
     if (!tv.hidden) {
       tv.hidden = true;
@@ -2395,6 +2574,7 @@ function tick() {
     if (moved > 0) showToast(`昨天没做完的 ${moved} 项，已经带到今天`);
   }
   const t = state.timer;
+  if (NATIVE && !NATIVE.isForeground()) return;
   if (t && t.running && t.kind !== 'stopwatch') {
     const elapsed = timerElapsedMs(t, now);
     if (elapsed >= t.targetSec * 1000) {
@@ -2529,6 +2709,18 @@ function bindEvents() {
     if (btn.dataset.action === 'add-subject') openSubjectDialog();
     else if (btn.dataset.subject) openSubjectDialog(btn.dataset.subject);
   });
+  $('androidReminderSlot').addEventListener('click', e => {
+    const btn = e.target.closest('[data-native-action]');
+    if (!btn || !NATIVE) return;
+    const action = btn.dataset.nativeAction;
+    if (action === 'notifications') NATIVE.requestNotifications();
+    else if (action === 'exact') NATIVE.openExactAlarmSettings();
+    else if (action === 'fullscreen') NATIVE.openFullScreenSettings();
+    else if (action === 'battery') NATIVE.openBatterySettings();
+    else if (action === 'autostart') NATIVE.openAutoStartSettings();
+    else if (action === 'details') NATIVE.openAppDetails();
+    else if (action === 'refresh') window.refreshNativeReminderUI();
+  });
 
   $('exportBtn').addEventListener('click', exportBackup);
   $('importBtn').addEventListener('click', () => $('importFile').click());
@@ -2541,7 +2733,11 @@ function bindEvents() {
   $('miniTimer').addEventListener('click', openTimerView);
   $('timerBackBtn').addEventListener('click', closeTimerView);
   $('timerInfoBtn').addEventListener('click', () => {
-    openInfoDialog('计时说明', `每一段计时从「计划」里的一项开始，点开始前可以选择正计时或倒计时；倒计时的分钟数可以每次自定义，并会记住上次的选择。<br><br>点「暂停」或「继续」可以掌控节奏。离开计时页，它也会继续走；页面底部会显示一条小计时条，点它就能回来。<br><br>倒计时到点时会提示并记入学习记录；正计时需要点「结束」来保存。提前结束会先问你保不保存。<br><br>手机锁屏或切到别的应用时，浏览器不一定能准时响铃。重要的时候，请让这个页面留在屏幕上。`);
+    if (NATIVE) {
+      openInfoDialog('计时说明', `每一段计时从「计划」里的一项开始，点开始前可以选择正计时或倒计时；倒计时的分钟数可以每次自定义，并会记住上次的选择。<br><br>点「暂停」或「继续」可以掌控节奏。离开计时页，它也会继续走；页面底部会显示一条小计时条，点它就能回来。<br><br>倒计时到点时会提示并记入学习记录；正计时需要点「结束」来保存。提前结束会先问你保不保存。<br><br>安卓 App 中，倒计时和休息由系统在后台发通知、响铃震动并尝试亮屏，不需要一直亮屏。请到「设置」开启通知、精确闹钟和全屏通知，小米手机还建议允许自启动、把省电策略设为无限制。权限缺失、系统限制或其他应用抢占了提醒时，回应用后会按实际时间补记。`);
+    } else {
+      openInfoDialog('计时说明', `每一段计时从「计划」里的一项开始，点开始前可以选择正计时或倒计时；倒计时的分钟数可以每次自定义，并会记住上次的选择。<br><br>点「暂停」或「继续」可以掌控节奏。离开计时页，它也会继续走；页面底部会显示一条小计时条，点它就能回来。<br><br>倒计时到点时会提示并记入学习记录；正计时需要点「结束」来保存。提前结束会先问你保不保存。<br><br>手机锁屏或切到别的应用时，浏览器不一定能准时响铃。重要的时候，请让这个页面留在屏幕上。`);
+    }
   });
   $('timerToggleBtn').addEventListener('click', toggleTimer);
   $('timerEndBtn').addEventListener('click', () => {
@@ -2554,6 +2750,7 @@ function bindEvents() {
     if (document.visibilityState === 'visible') {
       tick();
       syncWakeLock();
+      if (NATIVE) window.refreshNativeReminderUI();
     }
   });
 }
@@ -2570,11 +2767,16 @@ function boot() {
   if (movedOnBoot) saveState();
 
   bindEvents();
+  if (NATIVE) {
+    refreshNativeStatus();
+    nativeScheduleTimer({ quiet: true });
+  }
   renderAll();
   switchView('today', { keepScroll: true });
-  if (!('wakeLock' in navigator)) {
-    $('timerHint').textContent = '这个浏览器可能无法保持屏幕常亮，请留意剩余时间';
+  if (!NATIVE && !('wakeLock' in navigator)) {
+    wakeLockWarning = '这个浏览器可能无法保持屏幕常亮，请留意剩余时间';
   }
+  paintTimerHint();
   tick();
   setInterval(tick, 250);
   if (movedOnBoot > 0) {

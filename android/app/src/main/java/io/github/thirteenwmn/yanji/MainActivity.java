@@ -1,0 +1,508 @@
+package io.github.thirteenwmn.yanji;
+
+import android.Manifest;
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.app.AlarmManager;
+import android.app.NotificationManager;
+import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
+import android.provider.Settings;
+import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * 考研工作台 · 安卓自用壳。
+ *
+ * 页面与数据都在本机：WebView 从 APK 的 assets/www 加载现有前端，localStorage 保存记录。
+ * 原生层只负责普通浏览器/网页版做不到的部分：后台倒计时、提醒与全屏通知、文件保存。
+ */
+public class MainActivity extends Activity {
+    static final String EXTRA_FROM_ALARM = "yanji.fromAlarm";
+
+    private static final int REQUEST_FILE_CHOOSER = 47101;
+    private static final int REQUEST_NOTIFICATION_PERMISSION = 47102;
+    private static final int REQUEST_EXPORT_DOCUMENT = 47103;
+    private static final String START_URL = "file:///android_asset/www/index.html";
+    private static final long DOUBLE_BACK_INTERVAL_MS = 2000L;
+
+    private static volatile boolean foreground = false;
+
+    private WebView webView;
+    private ValueCallback<Uri[]> filePathCallback;
+    private String pendingExportText;
+    private long lastExitTapAt = 0L;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+
+    static boolean isAppInForeground() {
+        return foreground;
+    }
+
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface", "SetTextI18n"})
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        ReminderNotifications.ensureChannel(this);
+        applyAlarmWindowMode(getIntent());
+
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        webView = new WebView(this);
+        webView.setBackgroundColor(Color.rgb(247, 243, 233));
+        webView.setOverScrollMode(WebView.OVER_SCROLL_NEVER);
+
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setAllowFileAccess(true);
+        settings.setAllowContentAccess(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setSupportZoom(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setDisplayZoomControls(false);
+        settings.setTextZoom(100);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(false);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        // 不启用 file URL 跨域访问；应用不需要任何远程脚本或网络权限。
+
+        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            WebView.setWebContentsDebuggingEnabled(true);
+        }
+
+        webView.addJavascriptInterface(new AndroidHost(), "AndroidHost");
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+                filePathCallback = callback;
+                try {
+                    Intent chooser = params.createIntent();
+                    chooser.addCategory(Intent.CATEGORY_OPENABLE);
+                    startActivityForResult(chooser, REQUEST_FILE_CHOOSER);
+                    return true;
+                } catch (Exception error) {
+                    filePathCallback = null;
+                    callback.onReceiveValue(null);
+                    toast("无法打开文件选择器：" + error.getMessage());
+                    return false;
+                }
+            }
+        });
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return handleNavigation(request.getUrl());
+            }
+
+            @Override
+            @SuppressWarnings("deprecation")
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return handleNavigation(Uri.parse(url));
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                refreshWebState();
+            }
+        });
+
+        setContentView(webView);
+        if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
+            webView.loadUrl(START_URL);
+        }
+    }
+
+    private boolean handleNavigation(Uri uri) {
+        if (uri == null) return true;
+        String scheme = uri.getScheme();
+        String path = uri.getPath();
+        if ("file".equals(scheme) && path != null && path.startsWith("/android_asset/www/")) return false;
+        if ("https".equals(scheme) || "http".equals(scheme)) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            } catch (ActivityNotFoundException ignored) {
+                toast("没有可用的浏览器");
+            }
+        }
+        return true;
+    }
+
+    private void applyAlarmWindowMode(Intent intent) {
+        boolean fromAlarm = intent != null && intent.getBooleanExtra(EXTRA_FROM_ALARM, false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(fromAlarm);
+            setTurnScreenOn(fromAlarm);
+        } else if (fromAlarm) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                    | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+        }
+    }
+
+    /** 通知页面：应用已回到前台，刷新权限状态并让计时按当前时间结账。 */
+    private void refreshWebState() {
+        if (webView == null) return;
+        webView.post(() -> {
+            if (webView == null) return;
+            webView.evaluateJavascript(
+                    "(function(){try{if(typeof window.__nativeOnResume==='function')window.__nativeOnResume();}catch(e){}})();",
+                    null);
+        });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        foreground = true;
+        ReminderNotifications.ensureChannel(this);
+        if (webView != null) webView.onResume();
+        refreshWebState();
+    }
+
+    @Override
+    protected void onPause() {
+        foreground = false;
+        if (webView != null) webView.onPause();
+        super.onPause();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        applyAlarmWindowMode(intent);
+        refreshWebState();
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        if (webView == null) {
+            super.onBackPressed();
+            return;
+        }
+        webView.evaluateJavascript(
+                "(function(){try{return window.__nativeHandleBack?String(window.__nativeHandleBack()):'exit';}catch(e){return 'exit';}})();",
+                value -> {
+                    boolean handled = value != null && value.contains("handled");
+                    if (!handled) handleExitTap();
+                });
+    }
+
+    private void handleExitTap() {
+        long now = SystemClock.uptimeMillis();
+        if (now - lastExitTapAt <= DOUBLE_BACK_INTERVAL_MS) {
+            lastExitTapAt = 0L;
+            finish();
+        } else {
+            lastExitTapAt = now;
+            toast("再按一次退出 · 后台倒计时仍会提醒");
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (webView != null) webView.saveState(outState);
+    }
+
+    @Override
+    protected void onDestroy() {
+        foreground = false;
+        if (webView != null) {
+            webView.removeJavascriptInterface("AndroidHost");
+            webView.destroy();
+            webView = null;
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_NOTIFICATION_PERMISSION) refreshWebState();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_FILE_CHOOSER) {
+            if (filePathCallback == null) return;
+            Uri[] result = null;
+            if (resultCode == RESULT_OK && data != null) {
+                if (data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+                    int count = data.getClipData().getItemCount();
+                    result = new Uri[count];
+                    for (int i = 0; i < count; i++) result[i] = data.getClipData().getItemAt(i).getUri();
+                } else if (data.getData() != null) {
+                    result = new Uri[]{data.getData()};
+                }
+            }
+            filePathCallback.onReceiveValue(result);
+            filePathCallback = null;
+        } else if (requestCode == REQUEST_EXPORT_DOCUMENT) {
+            finishExport(resultCode, data);
+        } else if (requestCode == REQUEST_NOTIFICATION_PERMISSION) {
+            refreshWebState();
+        }
+    }
+
+    private void startExport(String fileName, String text) {
+        pendingExportText = text;
+        Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/json")
+                .putExtra(Intent.EXTRA_TITLE, fileName);
+        try {
+            startActivityForResult(create, REQUEST_EXPORT_DOCUMENT);
+        } catch (Exception error) {
+            pendingExportText = null;
+            toast("无法打开保存位置：" + error.getMessage());
+        }
+    }
+
+    private void finishExport(int resultCode, Intent data) {
+        String text = pendingExportText;
+        pendingExportText = null;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null || text == null) return;
+        Uri target = data.getData();
+        new Thread(() -> {
+            try (OutputStream out = getContentResolver().openOutputStream(target, "wt")) {
+                if (out == null) throw new IllegalStateException("无法写入所选位置");
+                out.write(text.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                ui.post(() -> toast("备份已保存"));
+            } catch (Exception error) {
+                ui.post(() -> toast("保存备份失败：" + error.getMessage()));
+            }
+        }, "yanji-export").start();
+    }
+
+    private void openSystemScreen(Intent intent) {
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException | SecurityException error) {
+            toast("这台手机没有对应的系统设置页，请在系统设置 → 应用管理 → 考研工作台 中手动开启");
+        }
+    }
+
+    private void openAppDetailsScreen() {
+        openSystemScreen(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getPackageName())));
+    }
+
+    private void openNotificationSettingsScreen() {
+        Intent intent;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+        } else {
+            intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName()));
+        }
+        openSystemScreen(intent);
+    }
+
+    private void toast(String message) {
+        runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_LONG).show());
+    }
+
+    /** JS 通过 window.AndroidHost.<method>() 调用；所有方法名和返回值保持稳定。 */
+    private final class AndroidHost {
+        @JavascriptInterface
+        public String getReminderStatus() {
+            try {
+                ensureChannel();
+                NotificationManager notificationManager =
+                        (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                AlarmManager alarmManager = (AlarmManager) getSystemService(ALARM_SERVICE);
+                PowerManager powerManager = (PowerManager) getSystemService(POWER_SERVICE);
+                boolean notificationPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                        || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+                boolean notifications = notificationPermission
+                        && notificationManager != null
+                        && notificationManager.areNotificationsEnabled();
+                boolean channelEnabled = true;
+                if (notificationManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    android.app.NotificationChannel channel = notificationManager.getNotificationChannel(ReminderNotifications.CHANNEL_ID);
+                    channelEnabled = channel != null && channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+                }
+                boolean exactAlarm = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+                        || (alarmManager != null && alarmManager.canScheduleExactAlarms());
+                boolean fullScreen = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                        || (notificationManager != null && notificationManager.canUseFullScreenIntent());
+                boolean batteryUnrestricted = powerManager != null
+                        && powerManager.isIgnoringBatteryOptimizations(getPackageName());
+                String manufacturer = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER;
+                boolean xiaomi = manufacturer.toLowerCase().contains("xiaomi") || manufacturer.toLowerCase().contains("redmi");
+                return new JSONObject()
+                        .put("platform", "android")
+                        .put("sdkInt", Build.VERSION.SDK_INT)
+                        .put("notifications", notifications)
+                        .put("notificationPermission", notificationPermission)
+                        .put("channelEnabled", channelEnabled)
+                        .put("exactAlarm", exactAlarm)
+                        .put("fullScreen", fullScreen)
+                        .put("batteryUnrestricted", batteryUnrestricted)
+                        .put("xiaomi", xiaomi)
+                        .toString();
+            } catch (Exception error) {
+                return "{\"platform\":\"android\",\"error\":\"" + String.valueOf(error.getMessage()).replace("\"", "'") + "\"}";
+            }
+        }
+
+        private void ensureChannel() {
+            ReminderNotifications.ensureChannel(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public String scheduleCountdown(final String triggerAtValue, final String title, final String body) {
+            try {
+                long triggerAt = Long.parseLong(triggerAtValue);
+                String safeTitle = title == null ? "" : title.trim();
+                String safeBody = body == null ? "" : body.trim();
+                if (safeTitle.length() > 80) safeTitle = safeTitle.substring(0, 80);
+                if (safeBody.length() > 220) safeBody = safeBody.substring(0, 220);
+                boolean exact = AlarmScheduler.schedule(MainActivity.this, triggerAt, safeTitle, safeBody);
+                return new JSONObject()
+                        .put("ok", true)
+                        .put("exact", exact)
+                        .put("mode", exact ? "exact" : "inexact")
+                        .put("triggerAt", triggerAt)
+                        .toString();
+            } catch (Exception error) {
+                return "{\"ok\":false,\"error\":\"" + String.valueOf(error.getMessage()).replace("\"", "'") + "\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public void cancelCountdown() {
+            AlarmScheduler.cancelAll(MainActivity.this);
+            ReminderNotifications.cancel(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean consumeDeliveredAlert() {
+            return AlarmScheduler.consumeDeliveredAlert(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean isAppInForeground() {
+            return foreground;
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                        && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATION_PERMISSION);
+                } else {
+                    openNotificationSettingsScreen();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openNotificationSettings() {
+            runOnUiThread(MainActivity.this::openNotificationSettingsScreen);
+        }
+
+        @JavascriptInterface
+        public void openExactAlarmSettings() {
+            runOnUiThread(() -> {
+                Intent intent;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                            Uri.parse("package:" + getPackageName()));
+                } else {
+                    intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + getPackageName()));
+                }
+                openSystemScreen(intent);
+            });
+        }
+
+        @JavascriptInterface
+        public void openFullScreenIntentSettings() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    openSystemScreen(new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                            Uri.parse("package:" + getPackageName())));
+                } else {
+                    openNotificationSettingsScreen();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openBatteryOptimizationSettings() {
+            runOnUiThread(() -> {
+                PowerManager powerManager = (PowerManager) getSystemService(POWER_SERVICE);
+                if (powerManager != null && powerManager.isIgnoringBatteryOptimizations(getPackageName())) {
+                    openAppDetailsScreen();
+                    return;
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    Intent request = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:" + getPackageName()));
+                    try {
+                        startActivity(request);
+                        return;
+                    } catch (ActivityNotFoundException | SecurityException ignored) {
+                        // 部分系统不允许应用直接弹出白名单确认框，退回系统列表。
+                    }
+                }
+                openSystemScreen(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            });
+        }
+
+        @JavascriptInterface
+        public void openAutoStartSettings() {
+            runOnUiThread(() -> {
+                // 小米/红米常见入口；若 HyperOS 版本改了页面，就退回本应用详情页。
+                Intent miui = new Intent().setComponent(new ComponentName(
+                        "com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"));
+                try {
+                    startActivity(miui);
+                } catch (ActivityNotFoundException | SecurityException ignored) {
+                    openAppDetailsScreen();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openAppDetails() {
+            runOnUiThread(MainActivity.this::openAppDetailsScreen);
+        }
+
+        @JavascriptInterface
+        public boolean saveBackup(final String fileName, final String text) {
+            runOnUiThread(() -> startExport(fileName == null || fileName.trim().isEmpty() ? "考研工作台备份.json" : fileName, text == null ? "" : text));
+            return true;
+        }
+    }
+}
