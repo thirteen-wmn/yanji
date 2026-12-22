@@ -1,6 +1,6 @@
 'use strict';
 
-/* 考研工作台 · v0.2 · 数据与交互 */
+/* 考研工作台 · v0.3 · 数据与交互 */
 
 const STORAGE_KEY = 'kaoyan-workbench-v1';
 const DATA_VERSION = 2;
@@ -235,7 +235,7 @@ function createDefaultState() {
     journal: [],
     sessions: [],
     timer: null,
-    ui: { quoteOffset: {}, collapsed: {} }
+    ui: { quoteOffset: {}, collapsed: {}, planGroupOrder: [] }
   };
 }
 
@@ -284,7 +284,7 @@ function normalizeData(raw) {
     journal: [],
     sessions: [],
     timer: null,
-    ui: { quoteOffset: {}, collapsed: {} }
+    ui: { quoteOffset: {}, collapsed: {}, planGroupOrder: [] }
   };
   const rs = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
   out.settings.examDate = isValidDateStr(rs.examDate) ? rs.examDate : base.settings.examDate;
@@ -403,6 +403,15 @@ function normalizeData(raw) {
         if (subjectIds.has(k)) out.ui.collapsed[k] = !!v;
       }
     }
+    if (Array.isArray(raw.ui.planGroupOrder)) {
+      const seen = new Set();
+      for (const id of raw.ui.planGroupOrder) {
+        if (typeof id === 'string' && subjectIds.has(id) && !seen.has(id)) {
+          seen.add(id);
+          out.ui.planGroupOrder.push(id);
+        }
+      }
+    }
   }
   out.timer = normalizeTimer(raw.timer, out);
   return out;
@@ -433,6 +442,7 @@ let storageWarned = false;
 let toastTimer = null;
 let wakeLock = null;
 let audioCtx = null;
+let planSort = null;
 
 function saveState() {
   try {
@@ -723,6 +733,47 @@ function openPlanPicker() {
 }
 
 /* ---------- 固定计划 ---------- */
+function orderedPlanSubjects() {
+  const byId = new Map(state.subjects.map(s => [s.id, s]));
+  const seen = new Set();
+  const ordered = [];
+  for (const id of state.ui.planGroupOrder || []) {
+    const sub = byId.get(id);
+    if (sub && !seen.has(id)) { seen.add(id); ordered.push(sub); }
+  }
+  for (const sub of state.subjects) {
+    if (!seen.has(sub.id)) ordered.push(sub);
+  }
+  return ordered;
+}
+
+function commitPlanGroupOrder(ids) {
+  if (!Array.isArray(ids)) return false;
+  const validIds = new Set(state.subjects.map(s => s.id));
+  const unique = [...new Set(ids)];
+  if (unique.length !== ids.length || unique.some(id => !validIds.has(id))) return false;
+  const shown = new Set(unique);
+  const display = orderedPlanSubjects().map(s => s.id).filter(id => !shown.has(id));
+  state.ui.planGroupOrder = [...unique, ...display];
+  return true;
+}
+
+function commitPlanItemsOrder(subjectId, ids) {
+  if (!Array.isArray(ids)) return false;
+  const current = state.fixedPlans.filter(p => p.subjectId === subjectId);
+  if (ids.length !== current.length || new Set(ids).size !== ids.length) return false;
+  const byId = new Map(current.map(p => [p.id, p]));
+  const ordered = ids.map(id => byId.get(id));
+  if (ordered.some(p => !p)) return false;
+  const next = state.fixedPlans.slice();
+  let k = 0;
+  for (let i = 0; i < next.length; i++) {
+    if (next[i].subjectId === subjectId) next[i] = ordered[k++];
+  }
+  state.fixedPlans = next;
+  return true;
+}
+
 function renderPlan() {
   const list = $('planList');
   if (!state.fixedPlans.length) {
@@ -737,10 +788,13 @@ function renderPlan() {
   for (const s of state.sessions) {
     if (s.planId) planSecs.set(s.planId, (planSecs.get(s.planId) || 0) + s.durationSec);
   }
+  const visibleGroups = orderedPlanSubjects().filter(sub => state.fixedPlans.some(p => p.subjectId === sub.id));
+  const canSortGroups = visibleGroups.length > 1;
+  const gripIcon = `<svg viewBox="0 0 12 20" aria-hidden="true" focusable="false"><circle cx="3.2" cy="4" r="1.25"/><circle cx="8.8" cy="4" r="1.25"/><circle cx="3.2" cy="10" r="1.25"/><circle cx="8.8" cy="10" r="1.25"/><circle cx="3.2" cy="16" r="1.25"/><circle cx="8.8" cy="16" r="1.25"/></svg>`;
   let html = '';
-  for (const sub of state.subjects) {
+  for (const sub of visibleGroups) {
     const plans = state.fixedPlans.filter(p => p.subjectId === sub.id);
-    if (!plans.length) continue;
+    const canSortPlans = plans.length > 1;
     const actualSec = sum(plans.map(p => planSecs.get(p.id) || 0));
     const meta = [
       `${plans.length} 项`,
@@ -749,6 +803,7 @@ function renderPlan() {
     const collapsed = !!state.ui.collapsed[sub.id];
     html += `<section class="plan-group ${collapsed ? 'is-collapsed' : ''}" data-group="${esc(sub.id)}" style="${planVarsStyle(sub)}">
       <div class="fg-head">
+        <button type="button" class="plan-sort-handle" data-drag-kind="group" data-drag-id="${esc(sub.id)}" aria-label="${canSortGroups ? `按住上下拖动，调整分组「${esc(sub.name)}」的顺序` : '只有一项分组时无需排序'}" title="${canSortGroups ? '按住上下拖动，调整分组顺序' : '至少两项分组时可调整顺序'}" ${canSortGroups ? '' : 'disabled'}>${gripIcon}</button>
         <div class="fg-title"><h3>${esc(sub.name)}</h3><span class="fg-meta">${esc(meta)}</span></div>
         <button type="button" class="fg-chev" data-action="toggle-group" data-group="${esc(sub.id)}" aria-label="${collapsed ? '展开' : '收起'}${esc(sub.name)}" aria-expanded="${!collapsed}">⌄</button>
         <button type="button" class="fg-add" data-action="add-plan-subject" data-subject="${esc(sub.id)}" aria-label="给${esc(sub.name)}添加固定计划">+</button>
@@ -759,6 +814,7 @@ function renderPlan() {
           const active = state.timer && state.timer.planId === p.id && state.timer.phase === 'focus';
           const metaLine = active ? `计时中 · 已学 ${formatCompact(sec)}` : `已学 ${formatCompact(sec)} · 开始后可选正计时或倒计时`;
           return `<div class="plan-item" data-plan="${esc(p.id)}">
+            <button type="button" class="plan-sort-handle" data-drag-kind="plan" data-drag-id="${esc(p.id)}" data-group="${esc(sub.id)}" aria-label="${canSortPlans ? `按住上下拖动，调整「${esc(p.title)}」的顺序` : '同组只有一项计划时无需排序'}" title="${canSortPlans ? '按住上下拖动，调整计划顺序' : '同组至少两项计划时可调整顺序'}" ${canSortPlans ? '' : 'disabled'}>${gripIcon}</button>
             <button type="button" class="pi-main" data-action="edit-plan" data-plan="${esc(p.id)}" aria-label="编辑固定计划：${esc(p.title)}">
               <span class="pi-title">${esc(p.title)}</span>
               <span class="pi-meta">${esc(metaLine)}</span>
@@ -770,6 +826,204 @@ function renderPlan() {
     </section>`;
   }
   list.innerHTML = html;
+}
+
+function makePlanSortGhost(dragEl, kind, rect) {
+  let ghost;
+  if (kind === 'group') {
+    ghost = document.createElement('div');
+    ghost.className = dragEl.className + ' plan-sort-ghost plan-group-ghost';
+    ghost.style.cssText = dragEl.style.cssText;
+    const head = dragEl.querySelector(':scope > .fg-head');
+    if (head) ghost.appendChild(head.cloneNode(true));
+    ghost.querySelectorAll('.fg-chev, .fg-add').forEach(el => el.remove());
+  } else {
+    ghost = dragEl.cloneNode(true);
+    ghost.classList.add('plan-sort-ghost');
+    const group = dragEl.closest('.plan-group');
+    if (group) ghost.style.cssText = group.style.cssText;
+  }
+  ghost.classList.remove('is-dragging');
+  ghost.setAttribute('aria-hidden', 'true');
+  ghost.querySelectorAll('button').forEach(el => { el.tabIndex = -1; el.disabled = true; });
+  ghost.style.position = 'fixed';
+  ghost.style.left = `${rect.left}px`;
+  ghost.style.top = `${rect.top}px`;
+  ghost.style.width = `${rect.width}px`;
+  if (kind === 'plan') ghost.style.height = `${rect.height}px`;
+  ghost.style.zIndex = '90';
+  document.body.appendChild(ghost);
+  return ghost;
+}
+
+function updatePlanSortPosition(y) {
+  const drag = planSort;
+  if (!drag) return;
+  const parent = drag.dragEl.parentElement;
+  const siblings = [...parent.children].filter(el => el !== drag.dragEl && el.matches(drag.selector));
+  let before = null;
+  for (const sib of siblings) {
+    const rect = sib.getBoundingClientRect();
+    if (y < rect.top + rect.height / 2) { before = sib; break; }
+  }
+  if (before) {
+    if (drag.dragEl.nextElementSibling !== before) parent.insertBefore(drag.dragEl, before);
+  } else if (parent.lastElementChild !== drag.dragEl) {
+    parent.appendChild(drag.dragEl);
+  }
+}
+
+function planSortAutoScroll() {
+  const drag = planSort;
+  if (!drag) return;
+  const topGuard = 86;
+  const bottomGuard = 112;
+  let dy = 0;
+  if (drag.lastY < topGuard) {
+    dy = -Math.min(16, Math.max(4, Math.ceil((topGuard - drag.lastY) / 3)));
+  } else if (drag.lastY > window.innerHeight - bottomGuard) {
+    dy = Math.min(16, Math.max(4, Math.ceil((drag.lastY - (window.innerHeight - bottomGuard)) / 3)));
+  }
+  if (dy) {
+    const beforeScroll = window.scrollY;
+    window.scrollBy(0, dy);
+    if (window.scrollY !== beforeScroll) updatePlanSortPosition(drag.lastY);
+  }
+  drag.raf = requestAnimationFrame(planSortAutoScroll);
+}
+
+function beginPlanSort() {
+  const drag = planSort;
+  if (!drag || drag.moved) return;
+  drag.moved = true;
+  drag.dragEl.classList.add('is-dragging');
+  drag.dragEl.parentElement.classList.add('is-sorting');
+  document.body.classList.add('plan-sorting');
+  drag.ghost = makePlanSortGhost(drag.dragEl, drag.kind, drag.rect);
+  drag.raf = requestAnimationFrame(planSortAutoScroll);
+}
+
+function startPlanSort(e) {
+  if (planSort || e.isPrimary === false || e.button !== 0) return;
+  const handle = e.target.closest('.plan-sort-handle');
+  if (!handle || handle.disabled) return;
+  const kind = handle.dataset.dragKind;
+  if (kind !== 'group' && kind !== 'plan') return;
+  const dragEl = handle.closest(kind === 'group' ? '.plan-group' : '.plan-item');
+  if (!dragEl) return;
+  const selector = kind === 'group' ? '.plan-group' : '.plan-item';
+  const peers = [...dragEl.parentElement.children].filter(el => el !== dragEl && el.matches(selector));
+  if (!peers.length) return;
+  const subjectId = kind === 'plan' ? (dragEl.closest('.plan-group') || {}).dataset?.group : null;
+  if (kind === 'plan' && !subjectId) return;
+  const rect = dragEl.getBoundingClientRect();
+  e.preventDefault();
+  /* 捕获放在稳定的列表容器上：拖动时即使卡片被重新插入，指针事件也不会中断。 */
+  const captureEl = $('planList');
+  try { captureEl.setPointerCapture(e.pointerId); } catch (error) { /* 仍可由 window 上的 pointermove 接管 */ }
+  planSort = {
+    pointerId: e.pointerId,
+    captureEl,
+    kind,
+    dragEl,
+    selector,
+    subjectId,
+    startX: e.clientX,
+    startY: e.clientY,
+    lastX: e.clientX,
+    lastY: e.clientY,
+    rect,
+    offsetY: e.clientY - rect.top,
+    moved: false,
+    ghost: null,
+    raf: 0,
+    originalOrder: [...dragEl.parentElement.children]
+      .filter(el => el.matches(selector))
+      .map(el => kind === 'group' ? el.dataset.group : el.dataset.plan)
+  };
+}
+
+function movePlanSort(e) {
+  const drag = planSort;
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 5) return;
+  if (e.cancelable) e.preventDefault();
+  if (!drag.moved) beginPlanSort();
+  drag.lastX = e.clientX;
+  drag.lastY = e.clientY;
+  if (drag.ghost) drag.ghost.style.top = `${e.clientY - drag.offsetY}px`;
+  updatePlanSortPosition(e.clientY);
+}
+
+function finishPlanSort(e, cancelled = false) {
+  const drag = planSort;
+  if (!drag) return;
+  if (e && typeof e.pointerId === 'number' && e.pointerId !== drag.pointerId) return;
+  planSort = null;
+  if (drag.raf) cancelAnimationFrame(drag.raf);
+  if (drag.ghost) drag.ghost.remove();
+  drag.dragEl.classList.remove('is-dragging');
+  drag.dragEl.parentElement.classList.remove('is-sorting');
+  document.body.classList.remove('plan-sorting');
+  try {
+    if (drag.captureEl.hasPointerCapture(drag.pointerId)) drag.captureEl.releasePointerCapture(drag.pointerId);
+  } catch (error) { /* 指针已结束 */ }
+  if (!drag.moved) {
+    if (!cancelled) showToast('按住左侧手柄上下拖动，可以调整顺序');
+    return;
+  }
+  if (cancelled) { renderPlan(); return; }
+  const order = [...drag.dragEl.parentElement.children]
+    .filter(el => el.matches(drag.selector))
+    .map(el => drag.kind === 'group' ? el.dataset.group : el.dataset.plan);
+  if (order.join('\u0001') === drag.originalOrder.join('\u0001')) { renderPlan(); return; }
+  const changed = drag.kind === 'group'
+    ? commitPlanGroupOrder(order)
+    : commitPlanItemsOrder(drag.subjectId, order);
+  if (changed) { saveState(); showToast(drag.kind === 'group' ? '分组顺序已保存' : '计划顺序已保存'); }
+  renderPlan();
+}
+
+function focusPlanSortHandle(kind, id) {
+  const handle = [...$('planList').querySelectorAll('.plan-sort-handle')]
+    .find(el => el.dataset.dragKind === kind && el.dataset.dragId === id);
+  if (handle) handle.focus();
+}
+
+function onPlanSortKeydown(e) {
+  if (planSort || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+  const handle = e.target.closest('.plan-sort-handle');
+  if (!handle || handle.disabled) return;
+  e.preventDefault();
+  const kind = handle.dataset.dragKind;
+  const id = handle.dataset.dragId;
+  const step = e.key === 'ArrowUp' ? -1 : 1;
+  if (kind === 'group') {
+    const visible = orderedPlanSubjects().filter(sub => state.fixedPlans.some(p => p.subjectId === sub.id)).map(s => s.id);
+    const i = visible.indexOf(id);
+    const j = i + step;
+    if (i < 0 || j < 0 || j >= visible.length) return;
+    [visible[i], visible[j]] = [visible[j], visible[i]];
+    const sub = subjectById(id);
+    if (!sub || !commitPlanGroupOrder(visible)) return;
+    saveState();
+    renderPlan();
+    focusPlanSortHandle(kind, id);
+    showToast(`已${step < 0 ? '上移' : '下移'}分组「${sub.name}」`);
+  } else if (kind === 'plan') {
+    const subjectId = handle.dataset.group;
+    const ids = state.fixedPlans.filter(p => p.subjectId === subjectId).map(p => p.id);
+    const i = ids.indexOf(id);
+    const j = i + step;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    const plan = state.fixedPlans.find(p => p.id === id);
+    if (!plan || !commitPlanItemsOrder(subjectId, ids)) return;
+    saveState();
+    renderPlan();
+    focusPlanSortHandle(kind, id);
+    showToast(`已${step < 0 ? '上移' : '下移'}「${plan.title}」`);
+  }
 }
 
 function openPlanDialog({ planId = null, subjectId = null } = {}) {
@@ -1022,6 +1276,7 @@ function requestDeleteSubject(subjectId) {
     onConfirm: () => {
       state.subjects = state.subjects.filter(x => x.id !== subjectId);
       delete state.ui.collapsed[subjectId];
+      state.ui.planGroupOrder = state.ui.planGroupOrder.filter(id => id !== subjectId);
       saveState();
       renderAll();
       showToast('科目已删除');
@@ -2214,6 +2469,15 @@ function bindEvents() {
       if (plan) openStartDialog({ planId: plan.id });
     }
   });
+  $('planList').addEventListener('pointerdown', startPlanSort);
+  $('planList').addEventListener('keydown', onPlanSortKeydown);
+  $('planList').addEventListener('lostpointercapture', e => {
+    if (planSort && e.pointerId === planSort.pointerId) finishPlanSort(e, true);
+  });
+  window.addEventListener('pointermove', movePlanSort, { passive: false });
+  window.addEventListener('pointerup', e => finishPlanSort(e, false));
+  window.addEventListener('pointercancel', e => finishPlanSort(e, true));
+  window.addEventListener('blur', () => { if (planSort) finishPlanSort(null, true); });
 
   $('statsPrev').addEventListener('click', () => {
     let m = ui.statsMonth - 1;
