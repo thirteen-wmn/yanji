@@ -1,6 +1,6 @@
 'use strict';
 
-/* 温沐宁 · v1.0.0 · 数据与交互 */
+/* 温沐宁 · v1.1.0 · 数据与交互 */
 
 const STORAGE_KEY = 'kaoyan-workbench-v1';
 const DATA_VERSION = 2;
@@ -9,6 +9,11 @@ const CIRC = 2 * Math.PI * 104;
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const NATIVE = window.NativeApp && window.NativeApp.available ? window.NativeApp : null;
 const PAUSE_BUDGET_MS = 3 * 60 * 1000;
+const JOURNAL_MAX_MEDIA = 9;
+const JOURNAL_MEDIA_MAX_BYTES = 200 * 1024 * 1024;
+const MEDIA_DB_NAME = 'kaoyan-workbench-media';
+const MEDIA_DB_VERSION = 1;
+const MEDIA_STORE = 'blobs';
 let wakeLockWarning = '';
 let nativeStatusCache = null;
 let nativeScheduleWarning = '';
@@ -397,6 +402,8 @@ function normalizeData(raw) {
         updatedAt: Math.min(updatedAt, Date.now())
       };
       if (!entry.content) continue;
+      const media = normalizeJournalMedia(n.media);
+      if (media.length) entry.media = media;
       const existing = byDate.get(entry.date);
       if (!existing || entry.updatedAt >= existing.updatedAt) byDate.set(entry.date, entry);
     }
@@ -453,17 +460,24 @@ let wakeLock = null;
 let audioCtx = null;
 let planSort = null;
 let dialogPersistent = false;
+let journalMediaDraft = null;
+let journalViewerToken = 0;
+let journalViewerUrl = '';
+let journalGalleryGen = 0;
+let journalGalleryUrls = [];
 
 function saveState() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     storageWarned = false;
+    return true;
   } catch (error) {
     console.warn('保存本地数据失败。', error);
     if (!storageWarned) {
       storageWarned = true;
       showToast('保存失败，请先导出备份，并检查浏览器存储空间。', 4200);
     }
+    return false;
   }
 }
 
@@ -487,6 +501,8 @@ function syncScrollLock() {
 
 function openDialog(title, html, { persistent = false } = {}) {
   const dlg = dialogEl();
+  cleanupJournalMediaDraft();
+  cleanupJournalMediaViewer();
   if (dlg.open) dlg.close();
   dialogPersistent = persistent;
   $('dialogClose').hidden = persistent;
@@ -500,6 +516,8 @@ function openDialog(title, html, { persistent = false } = {}) {
 
 function closeDialog() {
   const dlg = dialogEl();
+  cleanupJournalMediaDraft();
+  cleanupJournalMediaViewer();
   dialogPersistent = false;
   $('dialogClose').hidden = false;
   dlg.classList.remove('focus-guard-dialog');
@@ -1492,12 +1510,13 @@ function exportBackup() {
     app: 'kaoyan-workbench',
     version: 1,
     exportedAt: new Date().toISOString(),
+    mediaIncluded: false,
     data
   };
   const fileName = `温沐宁备份-${todayStr()}.json`;
   const text = JSON.stringify(payload, null, 2);
   if (NATIVE) {
-    if (NATIVE.saveBackup(fileName, text)) showToast('请选择备份文件的保存位置…', 1800);
+    if (NATIVE.saveBackup(fileName, text)) showToast('请选择文字备份的保存位置（不含图片 / 视频）…', 2400);
     else showToast('无法打开保存位置，请再试一次。', 2800);
     return;
   }
@@ -1511,7 +1530,7 @@ function exportBackup() {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
-    showToast('备份文件已导出（不含正在进行中的计时）', 2800);
+    showToast('文字备份已导出（不含图片 / 视频和进行中的计时）', 3200);
   } catch (error) {
     console.warn(error);
     showToast('导出失败，请再试一次。');
@@ -1554,10 +1573,14 @@ async function handleImportFile(file) {
   }
   const incoming = parsed.state;
   const totalSec = sum(incoming.sessions.map(s => s.durationSec));
+  const incomingMedia = sum(incoming.journal.map(note => Array.isArray(note.media) ? note.media.length : 0));
   const when = parsed.exportedAt && !Number.isNaN(new Date(parsed.exportedAt).getTime()) ? `（${formatDots(dateStr(new Date(parsed.exportedAt)))} 导出）` : '';
+  const mediaNotice = incomingMedia
+    ? `<br><br>其中包含 <b>${incomingMedia}</b> 个图片 / 视频附件的引用，但<b>附件文件不会随 JSON 备份迁移</b>：在这台设备上原文件还在时可以直接读取；换到其他设备后，只会保留记录文字和附件名称。`
+    : '';
   openConfirm({
     title: '从备份恢复',
-    message: `备份${when}里有 <b>${incoming.subjects.length}</b> 个科目、<b>${incoming.sessions.length}</b> 条学习记录，累计 <b>${esc(formatCompact(totalSec))}</b>。<br><br>恢复后，当前的数据会被这份备份替换。`,
+    message: `备份${when}里有 <b>${incoming.subjects.length}</b> 个科目、<b>${incoming.sessions.length}</b> 条学习记录，累计 <b>${esc(formatCompact(totalSec))}</b>。${mediaNotice}<br><br>恢复后，当前的数据会被这份备份替换。`,
     confirmLabel: '恢复备份',
     danger: true,
     onConfirm: () => {
@@ -2678,6 +2701,345 @@ function openRecordsDialog(date = null) {
 }
 
 /* ---------- 每日记录 ---------- */
+const MEDIA_TYPE_BY_EXT = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
+  bmp: 'image/bmp', heic: 'image/heic', heif: 'image/heif', avif: 'image/avif',
+  mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska',
+  '3gp': 'video/3gpp', mpeg: 'video/mpeg', mpg: 'video/mpeg', ogv: 'video/ogg'
+};
+let mediaDbPromise = null;
+
+function mediaKindOf(type) {
+  const t = String(type || '').split(';')[0].trim().toLowerCase();
+  if (t.startsWith('image/')) return 'image';
+  if (t.startsWith('video/')) return 'video';
+  return '';
+}
+
+function normalizedMediaType(rawType, fileName) {
+  const type = String(rawType || '').split(';')[0].trim().toLowerCase();
+  if (mediaKindOf(type)) return type;
+  const match = /\.([a-z0-9]+)$/i.exec(String(fileName || ''));
+  return match ? (MEDIA_TYPE_BY_EXT[match[1].toLowerCase()] || '') : '';
+}
+
+function sanitizeMediaName(name, kind) {
+  const clean = String(name || '').replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  const chars = Array.from(clean || (kind === 'video' ? '视频' : '图片'));
+  return chars.slice(0, 100).join('') || '附件';
+}
+
+function normalizeJournalMedia(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object' || out.length >= JOURNAL_MAX_MEDIA) continue;
+    if (raw.kind !== 'image' && raw.kind !== 'video') continue;
+    const id = typeof raw.id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(raw.id) ? raw.id : '';
+    if (!id || seen.has(id)) continue;
+    const type = normalizedMediaType(raw.type, '');
+    if (mediaKindOf(type) !== raw.kind) continue;
+    const size = Number(raw.size);
+    if (!Number.isFinite(size) || size <= 0) continue;
+    seen.add(id);
+    out.push({
+      id,
+      kind: raw.kind,
+      name: sanitizeMediaName(raw.name, raw.kind),
+      type,
+      size: Math.round(size),
+      addedAt: Number.isFinite(Number(raw.addedAt)) && Number(raw.addedAt) > 0 ? Math.min(Number(raw.addedAt), Date.now()) : Date.now()
+    });
+  }
+  return out;
+}
+
+function formatFileSize(bytes) {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+}
+
+function mediaFailureMessage(error) {
+  const name = error && error.name;
+  if (name === 'QuotaExceededError') return '设备剩余空间不足，附件没有保存。可以少选几个，或清理存储后再试。';
+  if (name === 'MediaStorageUnavailable' || name === 'SecurityError' || name === 'InvalidStateError' || name === 'NotSupportedError') {
+    return '当前环境无法保存本地图片和视频，请换用新版 Chrome 或温沐宁安卓 App 后再试。';
+  }
+  return '图片或视频保存失败，附件没有写入。请检查设备存储空间后再试。';
+}
+
+function openMediaDb() {
+  if (!('indexedDB' in window)) {
+    const error = new Error('IndexedDB unavailable');
+    error.name = 'MediaStorageUnavailable';
+    return Promise.reject(error);
+  }
+  if (!mediaDbPromise) {
+    let p;
+    p = new Promise((resolve, reject) => {
+      let request;
+      try { request = indexedDB.open(MEDIA_DB_NAME, MEDIA_DB_VERSION); } catch (error) { reject(error); return; }
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(MEDIA_STORE)) db.createObjectStore(MEDIA_STORE);
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => { db.close(); if (mediaDbPromise === p) mediaDbPromise = null; };
+        resolve(db);
+      };
+      request.onerror = () => reject(request.error || new Error('无法打开媒体存储'));
+      request.onblocked = () => reject(new Error('媒体存储被占用'));
+    });
+    mediaDbPromise = p;
+    p.catch(() => { if (mediaDbPromise === p) mediaDbPromise = null; });
+  }
+  return mediaDbPromise;
+}
+
+function mediaPutMany(entries) {
+  if (!entries.length) return Promise.resolve();
+  return openMediaDb().then(db => new Promise((resolve, reject) => {
+    let tx;
+    try {
+      tx = db.transaction(MEDIA_STORE, 'readwrite');
+      const store = tx.objectStore(MEDIA_STORE);
+      for (const item of entries) store.put(item.blob, item.id);
+    } catch (error) { reject(error); return; }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('媒体写入失败'));
+    tx.onabort = () => reject(tx.error || new Error('媒体写入被中止'));
+  }));
+}
+
+function mediaGet(id) {
+  return openMediaDb().then(db => new Promise((resolve, reject) => {
+    let tx;
+    try { tx = db.transaction(MEDIA_STORE, 'readonly'); } catch (error) { reject(error); return; }
+    const request = tx.objectStore(MEDIA_STORE).get(id);
+    request.onsuccess = () => resolve(request.result || null);
+    request.onerror = () => reject(request.error || new Error('读取媒体失败'));
+  }));
+}
+
+function mediaDeleteIds(ids) {
+  if (!ids.length) return Promise.resolve();
+  return openMediaDb().then(db => new Promise((resolve, reject) => {
+    let tx;
+    try {
+      tx = db.transaction(MEDIA_STORE, 'readwrite');
+      const store = tx.objectStore(MEDIA_STORE);
+      for (const id of ids) store.delete(id);
+    } catch (error) { reject(error); return; }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('清理媒体失败'));
+    tx.onabort = () => reject(tx.error || new Error('清理媒体被中止'));
+  }));
+}
+
+function mediaIdsOfNote(note) {
+  return note && Array.isArray(note.media) ? note.media.map(m => m.id).filter(id => typeof id === 'string' && id) : [];
+}
+
+function cleanupJournalMediaDraft() {
+  if (!journalMediaDraft) return;
+  for (const entry of journalMediaDraft.entries) {
+    if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+  }
+  journalMediaDraft = null;
+}
+
+function cleanupJournalMediaViewer() {
+  journalViewerToken++;
+  if (journalViewerUrl) {
+    URL.revokeObjectURL(journalViewerUrl);
+    journalViewerUrl = '';
+  }
+}
+
+function resetJournalGallery() {
+  journalGalleryGen++;
+  for (const url of journalGalleryUrls) URL.revokeObjectURL(url);
+  journalGalleryUrls = [];
+  return journalGalleryGen;
+}
+
+function renderJournalDraftMedia(draft) {
+  const list = $('journalMediaDraft');
+  if (!list) return;
+  list.innerHTML = draft.entries.map(entry => {
+    const kindLabel = entry.kind === 'video' ? '视频' : '图片';
+    let visual = '';
+    if (entry.previewUrl) {
+      visual = entry.kind === 'video'
+        ? `<video src="${entry.previewUrl}" controls playsinline preload="metadata" aria-label="预览视频：${esc(entry.name)}"></video>`
+        : `<img src="${entry.previewUrl}" alt="预览图片：${esc(entry.name)}">`;
+    } else if (entry.loading) {
+      visual = '<span class="journal-media-loading">正在读取…</span>';
+    } else {
+      visual = `<span class="journal-media-missing"><b>${kindLabel}</b><small>${entry.missing ? '未在这台设备上找到' : '暂时无法预览'}</small></span>`;
+    }
+    return `<li class="journal-media-item ${entry.previewUrl ? 'has-preview' : 'is-loading'}" data-media-id="${esc(entry.id)}">
+      <div class="journal-media-visual">${visual}</div>
+      <button type="button" class="journal-media-remove" data-action="remove-journal-media" data-media-id="${esc(entry.id)}" aria-label="移除${kindLabel}：${esc(entry.name)}">×</button>
+      <div class="journal-media-caption"><span title="${esc(entry.name)}">${esc(entry.name)}</span><small>${kindLabel} · ${formatFileSize(entry.size)}</small></div>
+    </li>`;
+  }).join('');
+  const count = $('journalMediaCount');
+  if (count) count.textContent = `${draft.entries.length} / ${JOURNAL_MAX_MEDIA}`;
+  const input = $('journalMediaInput');
+  if (input) input.disabled = draft.entries.length >= JOURNAL_MAX_MEDIA;
+  const addBtn = $('journalMediaAddBtn');
+  if (addBtn) addBtn.classList.toggle('is-full', draft.entries.length >= JOURNAL_MAX_MEDIA);
+}
+
+function hydrateJournalDraftMedia(draft) {
+  for (const entry of draft.entries) {
+    if (entry.previewUrl || entry.pending || !entry.loading) continue;
+    mediaGet(entry.id).then(blob => {
+      if (journalMediaDraft !== draft) return;
+      entry.loading = false;
+      if (!blob) {
+        entry.missing = true;
+        renderJournalDraftMedia(draft);
+        return;
+      }
+      entry.missing = false;
+      entry.previewUrl = URL.createObjectURL(blob);
+      renderJournalDraftMedia(draft);
+    }).catch(error => {
+      console.warn('读取记录附件失败', error);
+      if (journalMediaDraft !== draft) return;
+      entry.loading = false;
+      entry.missing = true;
+      renderJournalDraftMedia(draft);
+    });
+  }
+}
+
+function pickJournalMediaFiles(fileList, draft) {
+  const problems = [];
+  let skippedAtLimit = 0;
+  for (const file of Array.from(fileList || [])) {
+    if (draft.entries.length >= JOURNAL_MAX_MEDIA) { skippedAtLimit++; continue; }
+    const type = normalizedMediaType(file.type, file.name);
+    const kind = mediaKindOf(type);
+    const displayName = sanitizeMediaName(file.name, kind);
+    if (!kind) { problems.push(`「${displayName}」不是可添加的图片或视频。`); continue; }
+    if (!file.size) { problems.push(`「${displayName}」是空文件，未添加。`); continue; }
+    if (file.size > JOURNAL_MEDIA_MAX_BYTES) { problems.push(`「${displayName}」超过 200 MB，未添加。`); continue; }
+    const blob = file.type.toLowerCase() === type ? file : file.slice(0, file.size, type);
+    let previewUrl = '';
+    try { previewUrl = URL.createObjectURL(blob); } catch (error) {
+      problems.push(`「${displayName}」无法预览，未添加。`);
+      continue;
+    }
+    draft.entries.push({
+      id: uid('media'), kind, name: displayName, type, size: file.size, addedAt: Date.now(),
+      pending: true, blob, previewUrl, loading: false, missing: false
+    });
+  }
+  if (skippedAtLimit) problems.push(`每条记录最多添加 ${JOURNAL_MAX_MEDIA} 个附件，另有 ${skippedAtLimit} 个没有添加。`);
+  renderJournalDraftMedia(draft);
+  if (problems.length) showFormError('journalMediaError', problems.join(' '));
+  else clearFormError('journalMediaError');
+}
+
+function journalMediaGalleryHtml(note) {
+  const media = Array.isArray(note.media) ? note.media : [];
+  if (!media.length) return '';
+  return `<div class="journal-media-gallery ${media.length === 1 ? 'is-single' : ''}" aria-label="图片和视频附件">${media.map(m =>
+    `<button type="button" class="journal-media-thumb is-loading" data-action="view-journal-media" data-date="${esc(note.date)}" data-media-id="${esc(m.id)}" aria-label="查看${m.kind === 'video' ? '视频' : '图片'}：${esc(m.name)}"><span class="journal-media-thumb-loading">正在读取…</span></button>`
+  ).join('')}</div>`;
+}
+
+function hydrateJournalGallery(gen) {
+  const buttons = [...document.querySelectorAll('#journalList .journal-media-thumb')];
+  for (const btn of buttons) {
+    const date = btn.dataset.date;
+    const id = btn.dataset.mediaId;
+    const note = journalEntryFor(date);
+    const meta = note && Array.isArray(note.media) ? note.media.find(m => m.id === id) : null;
+    const markMissing = () => {
+      if (gen !== journalGalleryGen || !btn.isConnected) return;
+      btn.classList.remove('is-loading');
+      btn.classList.add('is-missing');
+      const kindLabel = meta && meta.kind === 'video' ? '视频' : '图片';
+      btn.innerHTML = `<span class="journal-media-thumb-fallback"><b>附件不在这台设备上</b><small>${kindLabel}不会随 JSON 备份迁移</small></span>`;
+      btn.setAttribute('aria-label', `查看未保存的附件：${meta ? meta.name : '附件'}`);
+    };
+    if (!meta) { markMissing(); continue; }
+    mediaGet(id).then(blob => {
+      if (gen !== journalGalleryGen || !btn.isConnected) return;
+      if (!blob) { markMissing(); return; }
+      const url = URL.createObjectURL(blob);
+      journalGalleryUrls.push(url);
+      btn.classList.remove('is-loading');
+      btn.classList.add('has-media');
+      btn.innerHTML = meta.kind === 'video'
+        ? `<video src="${url}" muted playsinline preload="metadata" aria-hidden="true" tabindex="-1"></video><span class="journal-video-play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg></span>`
+        : `<img src="${url}" alt="" loading="lazy" decoding="async">`;
+    }).catch(error => {
+      console.warn('读取附件预览失败', error);
+      markMissing();
+    });
+  }
+}
+
+function hydrateJournalViewer(mediaId, token, meta) {
+  mediaGet(mediaId).then(blob => {
+    if (token !== journalViewerToken) return;
+    const stage = $('journalViewerStage');
+    if (!stage || !dialogEl().open) return;
+    if (!blob) {
+      stage.innerHTML = '<div class="journal-viewer-fallback"><b>没有在这台设备上找到这个附件</b><span>图片和视频只保存在添加它的设备里，不会随 JSON 备份迁移。原文件若还在设备上，可以重新编辑记录并添加一次。</span></div>';
+      return;
+    }
+    journalViewerUrl = URL.createObjectURL(blob);
+    const el = document.createElement(meta.kind === 'video' ? 'video' : 'img');
+    el.className = 'journal-viewer-media';
+    el.src = journalViewerUrl;
+    if (meta.kind === 'video') {
+      el.controls = true;
+      el.autoplay = true;
+      el.playsInline = true;
+      el.preload = 'metadata';
+      el.setAttribute('aria-label', meta.name);
+    } else {
+      el.alt = meta.name;
+    }
+    el.addEventListener('error', () => {
+      if (token !== journalViewerToken || !el.isConnected) return;
+      stage.innerHTML = `<div class="journal-viewer-fallback"><b>这个${meta.kind === 'video' ? '视频' : '图片'}暂时无法打开</b><span>可能是文件格式不受当前浏览器支持，或原文件已经损坏。可以尝试在手机相册或其他播放器里打开原文件。</span></div>`;
+    });
+    stage.replaceChildren(el);
+  }).catch(error => {
+    console.warn('打开附件失败', error);
+    if (token !== journalViewerToken) return;
+    const stage = $('journalViewerStage');
+    if (stage) stage.innerHTML = '<div class="journal-viewer-fallback"><b>读取附件时出了点问题</b><span>请关闭后再试一次。</span></div>';
+  });
+}
+
+function openJournalMediaViewer(date, mediaId) {
+  const note = journalEntryFor(date);
+  const meta = note && Array.isArray(note.media) ? note.media.find(m => m.id === mediaId) : null;
+  if (!meta) { showToast('没有找到这个附件'); return; }
+  const kindLabel = meta.kind === 'video' ? '视频' : '图片';
+  openDialog(`查看${kindLabel}`, `<div class="journal-viewer" data-media-id="${esc(meta.id)}">
+      <div class="journal-viewer-stage" id="journalViewerStage"><span class="journal-viewer-loading">正在读取…</span></div>
+      <div class="journal-viewer-info"><strong>${esc(meta.name)}</strong><span>${kindLabel} · ${formatFileSize(meta.size)} · ${esc(formatDots(date))} 的记录</span></div>
+    </div>
+    <p class="form-hint journal-viewer-note">图片和视频只保存在这台设备里，不包含在 JSON 备份中。</p>
+    <div class="dialog-actions"><button type="button" class="btn btn-primary" id="journalViewerClose">关闭</button></div>`);
+  const token = journalViewerToken;
+  $('journalViewerClose').addEventListener('click', closeDialog);
+  hydrateJournalViewer(mediaId, token, meta);
+}
+
 function journalEntryFor(date) {
   return state.journal.find(n => n.date === date) || null;
 }
@@ -2688,6 +3050,7 @@ function journalExcerpt(text, max = 96) {
 }
 
 function renderJournal() {
+  const galleryGen = resetJournalGallery();
   const today = todayStr();
   const todayNote = journalEntryFor(today);
   $('journalCount').textContent = `${state.journal.length} 天`;
@@ -2715,9 +3078,11 @@ function renderJournal() {
       </header>
       ${note.title ? `<h3>${esc(note.title)}</h3>` : ''}
       <p class="journal-content">${esc(note.content)}</p>
+      ${journalMediaGalleryHtml(note)}
       <footer class="journal-foot">写于 ${esc(formatTimeOfDay(note.createdAt))}${edited ? ' · 之后修改过' : ''}</footer>
     </article>`;
   }).join('');
+  hydrateJournalGallery(galleryGen);
 }
 
 function openJournalDialog(date = todayStr()) {
@@ -2739,13 +3104,49 @@ function openJournalDialog(date = todayStr()) {
       <textarea class="text-input journal-textarea" id="journalContentInput" rows="7" maxlength="5000" placeholder="今天学了什么、哪里卡住了、心情怎么样……写给自己看就好。" required>${esc(existing ? existing.content : '')}</textarea>
       <div class="journal-input-foot"><span>一天一篇，随时可以回来改</span><span id="journalCharCount"></span></div>
     </div>
-    <p class="form-hint">记录只保存在这台设备里。不用写得完整，留给以后的自己就够了。</p>
+    <div class="form-field journal-media-field">
+      <div class="journal-media-head"><span class="form-label">图片 / 视频 <small>可不加</small></span><span class="journal-media-count" id="journalMediaCount" aria-live="polite">0 / ${JOURNAL_MAX_MEDIA}</span></div>
+      <div class="journal-media-add" id="journalMediaAddBtn">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="8.2" cy="10" r="1.5"/><path d="M4 17l4.8-4.6 3.4 3 2.3-2 5.5 4.2"/></svg>
+        <span>添加图片或视频</span>
+        <input type="file" id="journalMediaInput" class="journal-media-input" accept="image/*,video/*" multiple aria-label="添加图片或视频" aria-describedby="journalMediaLimit">
+      </div>
+      <p class="journal-media-limit" id="journalMediaLimit">从相册选择，可多选 · 每条记录最多 ${JOURNAL_MAX_MEDIA} 个，单个不超过 200 MB</p>
+      <ul class="journal-media-draft" id="journalMediaDraft" aria-label="已添加的图片和视频"></ul>
+      <p class="form-error" id="journalMediaError" role="alert"></p>
+    </div>
+    <p class="form-hint">文字记录和图片 / 视频只保存在这台设备里。图片 / 视频不包含在 JSON 备份中。</p>
     <p class="form-error" id="journalError"></p>
     <div class="dialog-actions">
       ${existing ? '<button type="button" class="btn btn-danger" id="journalDelete">删除</button>' : '<button type="button" class="btn btn-soft" id="journalCancel">取消</button>'}
       <button type="submit" class="btn btn-primary">${existing ? '保存修改' : '记下来'}</button>
     </div>
   </form>`);
+
+  const draft = {
+    entries: existing && Array.isArray(existing.media)
+      ? existing.media.map(m => ({ ...m, pending: false, loading: true, missing: false, previewUrl: '' }))
+      : []
+  };
+  journalMediaDraft = draft;
+  renderJournalDraftMedia(draft);
+  hydrateJournalDraftMedia(draft);
+  $('journalMediaInput').addEventListener('change', e => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (journalMediaDraft !== draft) return;
+    pickJournalMediaFiles(files, draft);
+  });
+  $('journalMediaDraft').addEventListener('click', e => {
+    const btn = e.target.closest('[data-action="remove-journal-media"]');
+    if (!btn || journalMediaDraft !== draft) return;
+    const idx = draft.entries.findIndex(m => m.id === btn.dataset.mediaId);
+    if (idx < 0) return;
+    const removed = draft.entries.splice(idx, 1)[0];
+    if (removed.previewUrl) URL.revokeObjectURL(removed.previewUrl);
+    clearFormError('journalMediaError');
+    renderJournalDraftMedia(draft);
+  });
 
   const contentEl = $('journalContentInput');
   const countEl = $('journalCharCount');
@@ -2755,14 +3156,21 @@ function openJournalDialog(date = todayStr()) {
   $('journalTitleInput').addEventListener('input', () => clearFormError('journalError'));
   if (existing) {
     $('journalDelete').addEventListener('click', () => {
+      const attached = Array.isArray(existing.media) ? existing.media.length : 0;
       openConfirm({
         title: '删除这一天的记录',
-        message: `要删除「<b>${dt.getMonth() + 1}月${dt.getDate()}日</b>」的这条记录吗？<br><br>删除后无法恢复。`,
+        message: `要删除「<b>${dt.getMonth() + 1}月${dt.getDate()}日</b>」的这条记录吗？${attached ? `<br><br>记录里的 <b>${attached}</b> 个图片或视频附件也会一起删除。` : ''}<br><br>删除后无法恢复。`,
         confirmLabel: '确认删除',
         danger: true,
-        onConfirm: () => {
+        onConfirm: async () => {
+          const removed = journalEntryFor(date);
+          const removedIds = mediaIdsOfNote(removed);
+          const before = state.journal;
           state.journal = state.journal.filter(n => n.date !== date);
-          saveState();
+          if (!saveState()) { state.journal = before; renderAll(); return; }
+          if (removedIds.length) {
+            try { await mediaDeleteIds(removedIds); } catch (error) { console.warn('删除记录附件失败，稍后将重新清理。', error); }
+          }
           renderAll();
           showToast('这一天的记录已删除');
         }
@@ -2771,8 +3179,12 @@ function openJournalDialog(date = todayStr()) {
   } else {
     $('journalCancel').addEventListener('click', closeDialog);
   }
-  $('journalForm').addEventListener('submit', e => {
+  let savingJournal = false;
+  const submitBtn = $('journalForm').querySelector('button[type="submit"]');
+  const submitLabel = submitBtn.textContent;
+  $('journalForm').addEventListener('submit', async e => {
     e.preventDefault();
+    if (savingJournal) return;
     const content = contentEl.value.trim();
     const title = $('journalTitleInput').value.trim().replace(/\s+/g, ' ').slice(0, 60);
     if (!content) {
@@ -2786,18 +3198,79 @@ function openJournalDialog(date = todayStr()) {
       return;
     }
     const now = Date.now();
-    const current = journalEntryFor(date);
-    if (current) {
-      current.title = title;
-      current.content = content;
-      current.updatedAt = Math.max(now, current.createdAt);
-    } else {
-      state.journal.push({ id: uid('note'), date, title, content, createdAt: now, updatedAt: now });
+    const draftMeta = draft.entries.map(m => ({ id: m.id, kind: m.kind, name: m.name, type: m.type, size: m.size, addedAt: m.addedAt }));
+    const newItems = draft.entries.filter(m => m.pending && m.blob).map(m => ({ id: m.id, blob: m.blob }));
+    const keptIds = new Set(draftMeta.map(m => m.id));
+    const oldMedia = existing && Array.isArray(existing.media) ? existing.media : [];
+    const removedIds = oldMedia.filter(m => !keptIds.has(m.id)).map(m => m.id);
+    let stagedIds = [];
+    savingJournal = true;
+    submitBtn.disabled = true;
+    submitBtn.setAttribute('aria-busy', 'true');
+    submitBtn.textContent = '正在保存…';
+    clearFormError('journalError');
+    try {
+      if (newItems.length) {
+        await mediaPutMany(newItems);
+        stagedIds = newItems.map(item => item.id);
+      }
+      if (journalMediaDraft !== draft || !dialogEl().open) {
+        if (stagedIds.length) await mediaDeleteIds(stagedIds).catch(error => console.warn('回滚未使用的附件失败', error));
+        stagedIds = [];
+        return;
+      }
+      const current = journalEntryFor(date);
+      let newEntry = null;
+      let beforeCurrent = null;
+      if (current) {
+        beforeCurrent = { ...current, media: Array.isArray(current.media) ? current.media.map(m => ({ ...m })) : null };
+        current.title = title;
+        current.content = content;
+        current.updatedAt = Math.max(now, current.createdAt);
+        if (draftMeta.length) current.media = draftMeta;
+        else delete current.media;
+      } else {
+        newEntry = { id: uid('note'), date, title, content, createdAt: now, updatedAt: now };
+        if (draftMeta.length) newEntry.media = draftMeta;
+        state.journal.push(newEntry);
+      }
+      if (!saveState()) {
+        if (current && beforeCurrent) {
+          current.title = beforeCurrent.title;
+          current.content = beforeCurrent.content;
+          current.updatedAt = beforeCurrent.updatedAt;
+          if (beforeCurrent.media) current.media = beforeCurrent.media;
+          else delete current.media;
+        } else if (newEntry) {
+          state.journal = state.journal.filter(n => n !== newEntry);
+        }
+        if (stagedIds.length) await mediaDeleteIds(stagedIds).catch(error => console.warn('回滚未使用的附件失败', error));
+        stagedIds = [];
+        showFormError('journalError', '保存失败。请检查浏览器存储空间，或先导出备份后再试。');
+        return;
+      }
+      if (removedIds.length) {
+        mediaDeleteIds(removedIds).catch(error => console.warn('清理已移除的附件失败', error));
+      }
+      closeDialog();
+      renderAll();
+      showToast(existing ? '这一天的记录已更新' : (isToday ? '今天的事，已经记下了' : '这一天，已经补记好了'));
+    } catch (error) {
+      console.warn('保存每日记录或附件失败。', error);
+      if (stagedIds.length) await mediaDeleteIds(stagedIds).catch(cleanError => console.warn('回滚未使用的附件失败', cleanError));
+      if (journalMediaDraft === draft && dialogEl().open) {
+        showFormError('journalError', error && error.name === 'QuotaExceededError' || error && error.name === 'MediaStorageUnavailable' || error && error.name === 'SecurityError' || error && error.name === 'InvalidStateError' || error && error.name === 'NotSupportedError'
+          ? mediaFailureMessage(error)
+          : (newItems.length ? mediaFailureMessage(error) : '保存失败，请稍后再试。'));
+      }
+    } finally {
+      savingJournal = false;
+      if (submitBtn.isConnected) {
+        submitBtn.disabled = false;
+        submitBtn.removeAttribute('aria-busy');
+        submitBtn.textContent = submitLabel;
+      }
     }
-    saveState();
-    closeDialog();
-    renderAll();
-    showToast(existing ? '这一天的记录已更新' : (isToday ? '今天的事，已经记下了' : '这一天，已经补记好了'));
   });
   setTimeout(() => { if ($('journalTitleInput') && !existing) $('journalTitleInput').focus(); }, 40);
 }
@@ -2990,7 +3463,7 @@ function bindEvents() {
       showToast('还在专注中。想休息一下，可以点「继续专注」后按暂停。', 2800);
     }
   });
-  dlg.addEventListener('close', syncScrollLock);
+  dlg.addEventListener('close', () => { cleanupJournalMediaDraft(); cleanupJournalMediaViewer(); syncScrollLock(); });
 
   $('tabbar').addEventListener('click', e => {
     const tab = e.target.closest('.tab[data-view]');
@@ -3125,6 +3598,8 @@ function bindEvents() {
 
   $('journalWriteBtn').addEventListener('click', () => openJournalDialog());
   $('journalList').addEventListener('click', e => {
+    const mediaBtn = e.target.closest('[data-action="view-journal-media"]');
+    if (mediaBtn) { openJournalMediaViewer(mediaBtn.dataset.date, mediaBtn.dataset.mediaId); return; }
     const btn = e.target.closest('[data-action="edit-journal"]');
     if (btn) openJournalDialog(btn.dataset.date);
   });
