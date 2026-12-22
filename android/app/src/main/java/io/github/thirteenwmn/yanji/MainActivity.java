@@ -35,7 +35,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
- * 考研工作台 · 安卓自用壳。
+ * 温沐宁 · 安卓自用壳。
  *
  * 页面与数据都在本机：WebView 从 APK 的 assets/www 加载现有前端，localStorage 保存记录。
  * 原生层只负责普通浏览器/网页版做不到的部分：后台倒计时、提醒与全屏通知、文件保存。
@@ -305,7 +305,7 @@ public class MainActivity extends Activity {
         try {
             startActivity(intent);
         } catch (ActivityNotFoundException | SecurityException error) {
-            toast("这台手机没有对应的系统设置页，请在系统设置 → 应用管理 → 考研工作台 中手动开启");
+            toast("这台手机没有对应的系统设置页，请在系统设置 → 应用管理 → 温沐宁 中手动开启");
         }
     }
 
@@ -501,7 +501,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean saveBackup(final String fileName, final String text) {
-            runOnUiThread(() -> startExport(fileName == null || fileName.trim().isEmpty() ? "考研工作台备份.json" : fileName, text == null ? "" : text));
+            runOnUiThread(() -> startExport(fileName == null || fileName.trim().isEmpty() ? "温沐宁备份.json" : fileName, text == null ? "" : text));
             return true;
         }
     }

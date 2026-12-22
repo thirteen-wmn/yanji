@@ -1,10 +1,10 @@
-# 考研工作台 v0.4.0
+# 温沐宁 v0.4.1
 
 给自己做的考研学习工作台：网页版是可离线使用的 PWA，安卓版是保留同一套界面、补上原生后台倒计时提醒的 App。不用注册，数据只留在自己的设备上。
 
 **在线使用：** <https://thirteen-wmn.github.io/yanji/>　·　[源码仓库](https://github.com/thirteen-wmn/yanji)
 
-**安卓安装包：** [下载 v0.4.0 APK](https://github.com/thirteen-wmn/yanji/releases/download/v0.4.0/yanji-android-v0.4.0.apk)　·　[发布说明](https://github.com/thirteen-wmn/yanji/releases/tag/v0.4.0)
+**安卓安装包：** [下载 v0.4.1 APK](https://github.com/thirteen-wmn/yanji/releases/download/v0.4.1/wenmuning-android-v0.4.1.apk)　·　[发布说明](https://github.com/thirteen-wmn/yanji/releases/tag/v0.4.1)
 
 ## 现在能做什么
 
@@ -26,12 +26,12 @@
 
 ### 安卓手机 · 安装原生 App（推荐）
 
-安卓 8.0 及以上可以直接安装 **[v0.4.0 安卓安装包](https://github.com/thirteen-wmn/yanji/releases/download/v0.4.0/yanji-android-v0.4.0.apk)**。这是个人自用、本地签名、没有上架应用商店的安装包；如果系统提示允许浏览器等来源安装未知应用，请确认文件来自上面的本仓库 Release 后再允许，然后打开安装。
+安卓 8.0 及以上可以直接安装 **[v0.4.1 安卓安装包](https://github.com/thirteen-wmn/yanji/releases/download/v0.4.1/wenmuning-android-v0.4.1.apk)**。这是个人自用、本地签名、没有上架应用商店的安装包；如果系统提示允许浏览器等来源安装未知应用，请确认文件来自上面的本仓库 Release 后再允许，然后打开安装。它沿用 `io.github.thirteenwmn.yanji` 包名和原来的签名，可以直接覆盖 v0.4.0，原有数据会保留。
 
 第一次使用建议这样设置：
 
 1. 打开 App，进入底部「设置 → 锁屏后台提醒」。依次允许通知、精确闹钟、全屏通知；点「设为无限制」后按系统提示把省电策略设为无限制。
-2. 小米 / 红米手机（HyperOS / MIUI）再点卡片里的「自启动设置」，允许考研工作台自启动；不同系统入口或名称可能有差异，如果打不开可以从卡片里的「应用信息」手动进入。
+2. 小米 / 红米手机（HyperOS / MIUI）再点卡片里的「自启动设置」，允许温沐宁自启动；不同系统入口或名称可能有差异，如果打不开可以从卡片里的「应用信息」手动进入。
 3. 回到 App 后卡片上四项状态变为「已就绪」。然后在固定计划页选「倒计时」开始一次专注，锁屏等到点，实际确认通知、声音和亮屏。小米系手机的保活和后台策略因版本而异，权限列表是自检，不保证每台手机都表现一致；这也是本项目最需要在自己的手机上实测的部分（见「验证记录」）。
 
 **从网页版搬到安卓 App：** 安卓 App 的数据保存在 App 自己的本地存储里，和手机浏览器里的数据互相独立、不自动同步。先在原来使用的浏览器里「设置 → 导出备份」，把备份文件传到手机；再在 App 里「设置 → 导入备份」选中它。安卓 App 的导出使用系统文件选择器保存到文件，卸载 App 或清除应用数据前也请先导出。App 不申请联网权限，不需要账号或联网才能计时。
@@ -82,17 +82,26 @@ python -m http.server 8080
 | `app/styles.css` | 手机优先样式与小屏适配 |
 | `app/sw.js`、`app/manifest.webmanifest`、`app/icons/` | PWA 离线缓存、安装清单、应用图标 |
 | `android/` | 安卓 WebView 外壳：打包前端资源、首页 Activity、闹钟 / 通知 / 备份保存 |
-| `native-dist/yanji-android-v0.4.0.apk` | 本地构建的签名 release APK；`native-dist/` 不进 Git |
+| `native-dist/wenmuning-android-v0.4.1.apk` | 本地构建的签名 release APK；`native-dist/` 不进 Git |
 | `.github/workflows/pages.yml` | 推送 `main` 后只将 `app/` 部署到 GitHub Pages |
 | `docs/第一版方案.md`、`docs/第一版界面草图.*` | 第一版方案与历史设计草图 |
-| `.preview/e2e-v040.mjs` | 仅本地：v0.4 网页端到端回归（真实 Chrome，388 项，含触摸拖动排序） |
-| `.preview/native-check.mjs` | 仅本地：v0.4 安卓桥接行为检查（真实 Chrome + 注入 AndroidHost 桩，62 项） |
-| `.preview/e2e-v040-run.log`、`.preview/native-settings-*.png` | 仅本地：最近一次验收日志和原生权限卡截图 |
+| `.preview/e2e-v041.mjs` | 仅本地：v0.4.1 网页端到端回归（真实 Chrome，388 项，含触摸拖动排序） |
+| `.preview/native-check-v041.mjs` | 仅本地：安卓桥接行为检查（真实 Chrome + 注入 AndroidHost 桩，62 项） |
+| `.preview/e2e-v041-run.log`、`.preview/native-settings-*.png`、`.preview/icon-final-preview.png` | 仅本地：最近一次验收日志、原生权限卡截图和图标检查图 |
 | `.preview/e2e-v020-*.png` 等 | 仅本地：v0.2 计时、扇形统计、每日记录等验收截图仍保留供对照 |
 
 `.preview/`、浏览器测试数据和个人备份文件都被 `.gitignore` 排除，不会推送到公开仓库。请不要手动强制提交备份文件。
 
 ## 验证记录
+
+### v0.4.1 · 2026-12-22
+
+- **改名与图标：**应用显示名改为「温沐宁」，覆盖浏览器标签、PWA 清单、关于卡片、文档标题、备份文件名和安卓桌面名称；内部存储键、备份格式 `app: "kaoyan-workbench"`、`applicationId` 和签名密钥都不变，旧数据与旧备份继续可用。图标按你的要求换成你提供的插画：主图标裁成圆角方形，PWA maskable 和安卓自适应图标按遮罩安全区适配；不再使用之前生成的矢量头像。
+- **网页回归：**真实 Chrome 中运行 `.preview/e2e-v041.mjs`，**388 项全部通过**；`.preview/native-check-v041.mjs` 的 **62 项安卓桥接检查全部通过**。本轮只改显示名称、版本引用和图标，没有改动学习功能与数据结构。
+- **安卓构建：**Gradle 离线执行 `:app:assembleRelease` 成功（44 个任务，含 release lint）。`aapt2` 核对包名为 `io.github.thirteenwmn.yanji`、版本 `0.4.1 (5)`、最低 Android 8.0（API 26）、桌面标签「温沐宁」；`apksigner` 验证 v2 签名有效，证书 SHA-256 为 `ac1ae17bc05eaad412948d16d9dd17dc526ddbfa5b498fb3476684b3fe5adce0`，与 v0.4.0 相同；`zipalign` 通过，APK 内 8 个前端资源与 `app/` 源文件 SHA-256 一致（原生包按设计不打包 `sw.js`）。
+- **验证边界：**网页测试与桥接测试均在真实 Chrome 中完成；本轮没有连接实体安卓手机或运行模拟器，因此真机桌面上的新图标显示和覆盖安装后的实际观感还未验收。本轮没有改动计时、锁机、记录或备份数据结构。
+
+v0.4.1 发布 APK 的 SHA-256：`1fb63fc384aed2f3d263676e828cc37830643f1c25e3e579ea25f6ada2448f90`（1,519,934 bytes）。
 
 ### v0.4.0 · 2026-12-22
 
@@ -117,4 +126,4 @@ python -m http.server 8080
 
 ## 自动发布
 
-公开仓库 `thirteen-wmn/yanji` 使用 GitHub Actions 发布网页版：推送到 `main` 后，**Deploy 考研工作台 to GitHub Pages** 工作流只上传 `app/` 作为站点产物，再由 GitHub Pages 发布到 **<https://thirteen-wmn.github.io/yanji/>**。在仓库的 Actions 页面可查看每次部署结果。更新程序不会触碰手机浏览器中的学习数据。安卓安装包是单独构建并附加到 GitHub Release 的文件，不经过 Pages 部署。
+公开仓库 `thirteen-wmn/yanji` 使用 GitHub Actions 发布网页版：推送到 `main` 后，**Deploy 温沐宁 to GitHub Pages** 工作流只上传 `app/` 作为站点产物，再由 GitHub Pages 发布到 **<https://thirteen-wmn.github.io/yanji/>**。在仓库的 Actions 页面可查看每次部署结果。更新程序不会触碰手机浏览器中的学习数据。安卓安装包是单独构建并附加到 GitHub Release 的文件，不经过 Pages 部署。

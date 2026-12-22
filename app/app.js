@@ -1,6 +1,6 @@
 'use strict';
 
-/* 考研工作台 · v0.4 · 数据与交互 */
+/* 温沐宁 · v0.4.1 · 数据与交互 */
 
 const STORAGE_KEY = 'kaoyan-workbench-v1';
 const DATA_VERSION = 2;
@@ -1435,7 +1435,7 @@ function exportBackup() {
     exportedAt: new Date().toISOString(),
     data
   };
-  const fileName = `考研工作台备份-${todayStr()}.json`;
+  const fileName = `温沐宁备份-${todayStr()}.json`;
   const text = JSON.stringify(payload, null, 2);
   if (NATIVE) {
     if (NATIVE.saveBackup(fileName, text)) showToast('请选择备份文件的保存位置…', 1800);
@@ -1466,14 +1466,14 @@ function parseBackup(text) {
   } catch (error) {
     throw new Error('这不是一个有效的备份文件。');
   }
-  if (!parsed || typeof parsed !== 'object') throw new Error('这不是考研工作台的备份文件。');
+  if (!parsed || typeof parsed !== 'object') throw new Error('这不是温沐宁的备份文件。');
   let data;
   if (parsed.app === 'kaoyan-workbench') {
     data = parsed.data;
   } else if (parsed.version === 1 && parsed.settings && parsed.subjects) {
     data = parsed;
   } else {
-    throw new Error('这不是考研工作台的备份文件。');
+    throw new Error('这不是温沐宁的备份文件。');
   }
   if (!data || typeof data !== 'object') throw new Error('备份文件里没有可恢复的数据。');
   if (!data.settings || !Array.isArray(data.subjects) || !Array.isArray(data.sessions)) throw new Error('备份文件的内容不完整，无法恢复。');
@@ -2031,7 +2031,7 @@ function updateTimerUI(now = Date.now()) {
       syncScrollLock();
     }
     mini.hidden = true;
-    setDocumentTitle('考研工作台');
+    setDocumentTitle('温沐宁');
     return;
   }
   const sub = subjectById(t.subjectId);
@@ -2047,7 +2047,7 @@ function updateTimerUI(now = Date.now()) {
   else $('miniTimerLabel').textContent = `${kindTitle(t.kind)} · ${sub.name}${paused ? ' · 已暂停' : ''}`;
   $('miniTimerTime').textContent = timeStr;
   if (tv.hidden) {
-    setDocumentTitle('考研工作台');
+    setDocumentTitle('温沐宁');
     return;
   }
   tv.classList.toggle('is-break', t.phase === 'break');
@@ -2083,7 +2083,7 @@ function updateTimerUI(now = Date.now()) {
   if (t.phase === 'break') title = `${paused ? '已暂停' : timeStr} · 休息`;
   else if (isStop) title = `${paused ? '已暂停' : timeStr} · 正计时`;
   else title = `${paused ? '已暂停' : timeStr} · ${kindTitle(t.kind)}`;
-  setDocumentTitle(`${title} · 考研工作台`);
+  setDocumentTitle(`${title} · 温沐宁`);
 }
 
 /* ---------- 统计 ---------- */
