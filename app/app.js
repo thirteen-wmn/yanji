@@ -1,6 +1,6 @@
 'use strict';
 
-/* 温沐宁 · v1.1.0 · 数据与交互 */
+/* 温沐宁 · v1.2.0 · 数据与交互 */
 
 const STORAGE_KEY = 'kaoyan-workbench-v1';
 const DATA_VERSION = 2;
@@ -1220,6 +1220,7 @@ function renderNativeReminder() {
     ${silentNote}
     ${xiaomiNote}
     ${errorNote}
+    <p class="native-reminder-note">专注运行时切到后台（例如按 Home 或切换应用），应用会尝试立刻回到计时页，并弹出「要离开这一轮专注吗」。若手机系统限制后台拉起，重新打开应用时也会弹出同一个确认。暂停、休息、结束或到点后不再触发。</p>
     <p class="native-reminder-note">倒计时运行期间，状态栏会显示一条「专注倒计时」常驻通知，用来保持后台守护；结束或到点后自动消失。到点会发通知、响铃震动并尝试亮屏。手机是否静音、勿扰或厂商的后台限制仍会影响实际效果。</p>`;
 }
 
@@ -2106,6 +2107,7 @@ function openBreakDoneDialog(context) {
 /* ---------- 计时视图 / 迷你条 ---------- */
 let lastDocumentTitle = '';
 let lastFocusModeLocked = false;
+let focusReturnGuardPending = false;
 function setDocumentTitle(value) {
   if (document.title !== value) document.title = value;
   lastDocumentTitle = value;
@@ -2143,6 +2145,9 @@ function syncFocusMode() {
   }
   const changed = locked !== lastFocusModeLocked;
   lastFocusModeLocked = locked;
+  if (!locked) focusReturnGuardPending = false;
+  // 只把「是否需要拦截切后台」同步给原生，切回时由同一个离开确认弹窗处理。
+  if (NATIVE && changed) NATIVE.setFocusGuard(locked);
   if (changed || locked) syncFocusHistory();
 }
 
@@ -3638,9 +3643,9 @@ function bindEvents() {
   });
   $('timerInfoBtn').addEventListener('click', () => {
     if (NATIVE) {
-      openInfoDialog('计时说明', `每一段计时从「计划」里的一项开始，开始前可以选正计时或倒计时；倒计时分钟数每次可自定义，并会记住上次的选择。<br><br><b>专注时留在这一页：</b>专注运行中，应用只显示计时页。按返回键或尝试切到其他页面，会弹出「专注还在继续」；可以回到书桌，或选择「结束本次学习」后保存/放弃这一段。休息不锁定，可随时离开。<br><br><b>暂停规则：</b>点「暂停」可短暂离开；每次计时的多次暂停合计最多 3 分钟，暂停期间不计时。这 3 分钟是这一次计时的总额度，不会每次暂停重新给；额度用完会自动回到计时页并继续计时。安卓 App 会在暂停到点时用系统闹钟提醒并尝试带回应用，但能否即时亮屏、提醒仍取决于系统权限与限制。<br><br>正计时需点「结束」保存；倒计时到点自动记入学习记录。倒计时、休息和暂停到点由安卓系统在后台发通知、响铃震动并尝试亮屏，不需要一直亮屏。请到「设置」开启通知、精确闹钟和全屏通知，小米手机还建议允许自启动、省电设为无限制。权限缺失、系统限制或其他应用抢占提醒时，回应用后会按实际时间续上或结算。`);
+      openInfoDialog('计时说明', `每一段计时从「计划」里的一项开始，开始前可以选正计时或倒计时；倒计时分钟数每次可自定义，并会记住上次的选择。<br><br><b>专注时留在这一页：</b>专注运行中，应用只显示计时页。按返回键或尝试切到其他页面，会弹出「专注还在继续」；切到后台时，应用会尝试立刻回到计时页并弹出同一个确认。若手机系统限制后台拉起，重新打开应用时也会看到它，再选择「继续专注」或「结束本次学习」。休息不锁定，可随时离开。<br><br><b>暂停规则：</b>点「暂停」可短暂离开；每次计时的多次暂停合计最多 3 分钟，暂停期间不计时。这 3 分钟是这一次计时的总额度，不会每次暂停重新给；额度用完会自动回到计时页并继续计时。安卓 App 会在暂停到点时用系统闹钟提醒并尝试带回应用，但能否即时亮屏、提醒仍取决于系统权限与限制。<br><br>正计时需点「结束」保存；倒计时到点自动记入学习记录。倒计时、休息和暂停到点由安卓系统在后台发通知、响铃震动并尝试亮屏，不需要一直亮屏。请到「设置」开启通知、精确闹钟和全屏通知，小米手机还建议允许自启动、省电设为无限制。权限缺失、系统限制或其他应用抢占提醒时，回应用后会按实际时间续上或结算。`);
     } else {
-      openInfoDialog('计时说明', `每一段计时从「计划」里的一项开始，开始前可以选正计时或倒计时；倒计时分钟数每次可自定义，并会记住上次的选择。<br><br><b>专注时留在这一页：</b>专注运行中，应用内只显示计时页；点返回或页面内的其他入口，会弹出「专注还在继续」。可以回到书桌，或选择「结束本次学习」后保存/放弃这一段。休息不锁定，可随时离开。<br><br><b>暂停规则：</b>点「暂停」可短暂离开；每次计时的多次暂停合计最多 3 分钟，暂停期间不计时。额度用完会自动回到计时页并继续计时（离开太久时，以原本应当到期的那一刻为准续上）。<br><br>正计时需点「结束」保存；倒计时到点自动记入学习记录。浏览器地址栏、Home 键、切换应用、关闭标签或锁屏无法被网页锁住；页面在后台时先暂停，回来后按实际时间续上或结算。手机浏览器不一定能准时响铃，重要的时候，请让这个页面留在屏幕上。`);
+      openInfoDialog('计时说明', `每一段计时从「计划」里的一项开始，开始前可以选正计时或倒计时；倒计时分钟数每次可自定义，并会记住上次的选择。<br><br><b>专注时留在这一页：</b>专注运行中，应用内只显示计时页；点返回或页面内的其他入口，会弹出「专注还在继续」。切到其他标签页或窗口后回来，也会弹出同一个确认。可以回到书桌，或选择「结束本次学习」后保存/放弃这一段。休息不锁定，可随时离开。<br><br><b>暂停规则：</b>点「暂停」可短暂离开；每次计时的多次暂停合计最多 3 分钟，暂停期间不计时。额度用完会自动回到计时页并继续计时（离开太久时，以原本应当到期的那一刻为准续上）。<br><br>正计时需点「结束」保存；倒计时到点自动记入学习记录。浏览器地址栏、Home 键、切换应用、关闭标签或锁屏无法被网页锁住；页面在后台时先暂停，回来后按实际时间续上或结算。手机浏览器不一定能准时响铃，重要的时候，请让这个页面留在屏幕上。`);
     }
   });
   $('timerToggleBtn').addEventListener('click', toggleTimer);
@@ -3660,6 +3665,13 @@ function bindEvents() {
       tick();
       syncWakeLock();
       if (NATIVE) window.refreshNativeReminderUI();
+      if (!NATIVE && focusReturnGuardPending) {
+        focusReturnGuardPending = false;
+        if (isFocusLocked()) openFocusLeaveGuard();
+      }
+    } else if (!NATIVE && isFocusLocked()) {
+      // 安卓端由 Activity 的 onUserLeaveHint 区分真正切走与息屏；浏览器只能作页面返回提示。
+      focusReturnGuardPending = true;
     }
   });
 }

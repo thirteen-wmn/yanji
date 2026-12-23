@@ -1,6 +1,6 @@
 'use strict';
 
-/* 温沐宁 · v1.1.0 · 安卓原生桥接层
+/* 温沐宁 · v1.2.0 · 安卓原生桥接层
  * 在浏览器/PWA 中 NativeApp.available === false，所有调用都会安全跳过。
  * 只有本地打包的 Android WebView 才注入 window.AndroidHost。
  */
@@ -38,6 +38,9 @@
     consumeDeliveredAlert() {
       return available && !!call('consumeDeliveredAlert');
     },
+    setFocusGuard(enabled) {
+      if (available) call('setFocusGuard', !!enabled);
+    },
     isForeground() {
       if (!available) return true;
       const value = call('isAppInForeground');
@@ -63,6 +66,18 @@
       if (typeof window.refreshNativeReminderUI === 'function') window.refreshNativeReminderUI();
     } catch (error) {
       console.warn('刷新安卓提醒状态失败', error);
+    }
+  };
+
+  // MainActivity 发现用户正在离开专注页后会尽力把应用带回；回到本页时调用这里。
+  window.__nativeOnFocusReturn = function () {
+    try {
+      if (typeof window.tick === 'function') window.tick();
+      if (typeof window.isFocusLocked === 'function' && window.isFocusLocked()) {
+        if (typeof window.openFocusLeaveGuard === 'function') window.openFocusLeaveGuard();
+      }
+    } catch (error) {
+      console.warn('刷新专注离开确认失败', error);
     }
   };
 })();

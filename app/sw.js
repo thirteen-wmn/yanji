@@ -1,16 +1,16 @@
 /* 温沐宁 · 离线缓存
  * 修改了页面资源时，把 CACHE_VERSION 一起加一，旧缓存会在下次打开时被替换。
  */
-const CACHE_VERSION = 'kaoyan-workbench-v1.1.0-r1';
+const CACHE_VERSION = 'kaoyan-workbench-v1.2.0-r1';
 const APP_SHELL = [
   './',
   './index.html',
   './styles.css',
-  './styles.css?v=1.1.0',
+  './styles.css?v=1.2.0',
   './app.js',
-  './app.js?v=1.1.0',
+  './app.js?v=1.2.0',
   './native.js',
-  './native.js?v=1.1.0',
+  './native.js?v=1.2.0',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',

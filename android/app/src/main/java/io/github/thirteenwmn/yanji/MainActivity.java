@@ -49,6 +49,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_EXPORT_DOCUMENT = 47103;
     private static final String START_URL = "file:///android_asset/www/index.html";
     private static final long DOUBLE_BACK_INTERVAL_MS = 2000L;
+    private static final long FOCUS_RETURN_DEBOUNCE_MS = 500L;
 
     private static volatile boolean foreground = false;
 
@@ -57,6 +58,33 @@ public class MainActivity extends Activity {
     private String pendingExportText;
     private long lastExitTapAt = 0L;
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private boolean focusGuardRequested = false;
+    private boolean focusReturnPending = false;
+    private long lastFocusReturnRequestAt = 0L;
+
+    private void bringBackForFocusGuard() {
+        Intent returnIntent = new Intent(MainActivity.this, MainActivity.class);
+        returnIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+        try {
+            startActivity(returnIntent);
+        } catch (RuntimeException ignored) {
+            // 系统可能拦截后台拉起；保留 pending，下次用户回到本页时仍会弹出离开确认。
+        }
+    }
+
+    private final Runnable focusReturnAction = new Runnable() {
+        @Override
+        public void run() {
+            if (!focusGuardRequested || !focusReturnPending || isFinishing() || isDestroyed()) return;
+            if (!foreground) {
+                bringBackForFocusGuard();
+                return;
+            }
+            // 有些系统会把切走的页面留在原处；即使没有被暂停，也立即弹出离开确认。
+            focusReturnPending = false;
+            notifyFocusReturn();
+        }
+    };
 
     static boolean isAppInForeground() {
         return foreground;
@@ -174,6 +202,26 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** 网页只在专注计时（非暂停、非休息）时启用离开确认。 */
+    private void setNativeFocusGuard(boolean enabled) {
+        focusGuardRequested = enabled;
+        if (!enabled) {
+            focusReturnPending = false;
+            ui.removeCallbacks(focusReturnAction);
+        }
+    }
+
+    /** 回到本页后立即用网页现有弹窗询问「是否结束这一轮专注」。 */
+    private void notifyFocusReturn() {
+        if (webView == null) return;
+        webView.post(() -> {
+            if (webView == null) return;
+            webView.evaluateJavascript(
+                    "(function(){try{if(typeof window.__nativeOnFocusReturn==='function')window.__nativeOnFocusReturn();}catch(e){}})();",
+                    null);
+        });
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -181,6 +229,24 @@ public class MainActivity extends Activity {
         ReminderNotifications.ensureChannel(this);
         if (webView != null) webView.onResume();
         refreshWebState();
+        if (focusReturnPending) {
+            focusReturnPending = false;
+            notifyFocusReturn();
+        }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (!focusGuardRequested || !foreground || isFinishing() || isDestroyed()) return;
+        long now = SystemClock.uptimeMillis();
+        if (focusReturnPending || now - lastFocusReturnRequestAt < FOCUS_RETURN_DEBOUNCE_MS) return;
+        focusReturnPending = true;
+        lastFocusReturnRequestAt = now;
+        ui.removeCallbacks(focusReturnAction);
+        // 离开提示先趁应用仍有前台窗口时请求带回，避免错过系统的后台启动限制。
+        bringBackForFocusGuard();
+        ui.postDelayed(focusReturnAction, 80L);
     }
 
     @Override
@@ -233,6 +299,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         foreground = false;
+        focusGuardRequested = false;
+        focusReturnPending = false;
+        ui.removeCallbacks(focusReturnAction);
         if (webView != null) {
             webView.removeJavascriptInterface("AndroidHost");
             webView.destroy();
@@ -427,6 +496,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean isAppInForeground() {
             return foreground;
+        }
+
+        @JavascriptInterface
+        public void setFocusGuard(final boolean enabled) {
+            runOnUiThread(() -> setNativeFocusGuard(enabled));
         }
 
         @JavascriptInterface
