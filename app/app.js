@@ -1,6 +1,6 @@
 'use strict';
 
-/* 温沐宁 · v1.2.0 · 数据与交互 */
+/* 温沐宁 · v1.3.0 · 数据与交互 */
 
 const STORAGE_KEY = 'kaoyan-workbench-v1';
 const DATA_VERSION = 2;
@@ -516,6 +516,7 @@ function openDialog(title, html, { persistent = false } = {}) {
 
 function closeDialog() {
   const dlg = dialogEl();
+  pendingStrictStart = null;
   cleanupJournalMediaDraft();
   cleanupJournalMediaViewer();
   dialogPersistent = false;
@@ -1159,6 +1160,68 @@ function nativeReminderReady(s) {
   return !!(s && s.notifications && s.channelEnabled && s.exactAlarm && s.fullScreen && s.batteryUnrestricted);
 }
 
+let pendingStrictStart = null;
+
+function nativeStrictReady(s) {
+  return !!(s && s.overlay && s.accessibility);
+}
+
+function paintStrictGate() {
+  const gate = $('strictGateDialog');
+  if (!gate) return;
+  const s = refreshNativeStatus() || {};
+  for (const [buttonId, stateId, key] of [['strictOverlayBtn', 'strictOverlayState', 'overlay'], ['strictAccessibilityBtn', 'strictAccessibilityState', 'accessibility']]) {
+    const btn = $(buttonId);
+    const stateText = $(stateId);
+    if (!btn) continue;
+    btn.classList.toggle('is-ready', !!s[key]);
+    btn.setAttribute('aria-pressed', String(!!s[key]));
+    if (stateText) stateText.textContent = s[key] ? '已开启' : '去开启';
+  }
+  const ready = nativeStrictReady(s);
+  const start = $('strictGateStart');
+  if (start) {
+    start.textContent = ready ? '已就绪 · 开始专注' : '重新检查';
+    start.classList.toggle('btn-primary', ready);
+    start.classList.toggle('btn-soft', !ready);
+  }
+  if (ready) clearFormError('strictGateError');
+}
+
+function openStrictPermissionDialog(onReady) {
+  pendingStrictStart = onReady;
+  openDialog('先开启严格专注', `<div class="strict-gate" id="strictGateDialog">
+      <div class="strict-gate-lead"><span class="strict-gate-mark" aria-hidden="true">↩</span><div><strong>切走，就会被带回来。</strong><p>严格专注运行时，按 Home、切到别的应用或回桌面，都会先显示全屏屏障，并立刻把你带回计时页。</p></div></div>
+      <div class="strict-check-list">
+        <button type="button" class="strict-check" id="strictOverlayBtn" aria-pressed="false"><span class="strict-check-icon" aria-hidden="true">窗</span><span class="strict-check-copy"><strong>悬浮窗权限</strong><small>在其他应用之上显示全屏屏障</small></span><span class="strict-check-state" id="strictOverlayState">待开启</span></button>
+        <button type="button" class="strict-check" id="strictAccessibilityBtn" aria-pressed="false"><span class="strict-check-icon" aria-hidden="true">↩</span><span class="strict-check-copy"><strong>严格专注辅助功能</strong><small>识别到切到别的窗口，立即叫回温沐宁</small></span><span class="strict-check-state" id="strictAccessibilityState">待开启</span></button>
+      </div>
+      <p class="form-error" id="strictGateError"></p>
+      <p class="strict-privacy">只观察「前台窗口换了」这一件事：不读取屏幕文字、不代替点击、不收集数据，也不申请联网权限。锁屏、来电和闹钟不会被拦截。</p>
+      <p class="form-hint">小米手机若打开无障碍开关没有反应：到「应用信息」右上角允许受限设置；若切走后只看见屏障、不能自动返回，再开启自启动和后台弹出界面。普通应用无法阻止关机、卸载或强行停止。</p>
+      <div class="dialog-actions strict-gate-actions">
+        <button type="button" class="btn btn-ghost" id="strictGateCancel">暂不开始</button>
+        <button type="button" class="btn btn-soft" id="strictGateStart">重新检查</button>
+      </div>
+    </div>`);
+  paintStrictGate();
+  $('strictOverlayBtn').addEventListener('click', () => { NATIVE.openStrictOverlaySettings(); });
+  $('strictAccessibilityBtn').addEventListener('click', () => { NATIVE.openStrictAccessibilitySettings(); });
+  $('strictGateCancel').addEventListener('click', closeDialog);
+  $('strictGateStart').addEventListener('click', () => {
+    const status = refreshNativeStatus() || {};
+    paintStrictGate();
+    if (!nativeStrictReady(status)) {
+      const missing = [!status.overlay ? '悬浮窗权限' : '', !status.accessibility ? '严格专注辅助功能' : ''].filter(Boolean).join('、');
+      showFormError('strictGateError', `还差${missing}，请先在上面的选项里开启，再回来点「重新检查」。`);
+      return;
+    }
+    const action = pendingStrictStart;
+    pendingStrictStart = null;
+    if (typeof action === 'function') action();
+  });
+}
+
 function refreshNativeStatus() {
   if (!NATIVE) return null;
   try {
@@ -1220,7 +1283,14 @@ function renderNativeReminder() {
     ${silentNote}
     ${xiaomiNote}
     ${errorNote}
-    <p class="native-reminder-note">专注运行时切到后台（例如按 Home 或切换应用），应用会尝试立刻回到计时页，并弹出「要离开这一轮专注吗」。若手机系统限制后台拉起，重新打开应用时也会弹出同一个确认。暂停、休息、结束或到点后不再触发。</p>
+    <div class="native-strict-slot">
+      <div class="native-reminder-head"><div><b>严格专注拦截</b><small>${nativeStrictReady(s) ? '悬浮窗与辅助功能已就绪：切走会显示屏障并自动带回计时页。' : '切到其他应用会被拦下并带回；开始前需要开启悬浮窗和辅助功能。'}</small></div><span class="native-badge ${nativeStrictReady(s) ? 'ready' : 'warn'}">${nativeStrictReady(s) ? '已开启' : '需开启'}</span></div>
+      <div class="native-reminder-actions">
+        <button type="button" class="btn btn-soft btn-small" data-native-action="strict-overlay">${s.overlay ? '悬浮窗权限 · 已开启' : '开启悬浮窗权限'}</button>
+        <button type="button" class="btn btn-soft btn-small" data-native-action="strict-accessibility">${s.accessibility ? '严格专注辅助功能 · 已开启' : '开启严格专注辅助功能'}</button>
+      </div>
+    </div>
+    <p class="native-reminder-note">专注运行时切到后台（例如按 Home 或切换应用），严格专注守护会显示全屏屏障并反复把计时页带回。暂停、休息、结束或到点后自动解除；锁屏、来电和闹钟不拦截。小米手机如果没有自动返回，请开启自启动和后台弹出界面。</p>
     <p class="native-reminder-note">倒计时运行期间，状态栏会显示一条「专注倒计时」常驻通知，用来保持后台守护；结束或到点后自动消失。到点会发通知、响铃震动并尝试亮屏。手机是否静音、勿扰或厂商的后台限制仍会影响实际效果。</p>`;
 }
 
@@ -1316,6 +1386,7 @@ window.refreshNativeReminderUI = function () {
   refreshNativeStatus();
   renderNativeReminder();
   paintTimerHint();
+  paintStrictGate();
 };
 
 window.__nativeHandleBack = function () {
@@ -1759,14 +1830,21 @@ function openStartDialog(preset = {}) {
       return;
     }
     const title = ($('startTitleInput').value || '').trim().replace(/\s+/g, ' ') || plan.title;
-    if (!isStopwatch) plan.countdownMinutes = countdownMin;
-    closeDialog();
-    startTimer({
-      subjectId: plan.subjectId,
-      planId: plan.id,
-      planTitle: plan.title,
-      title
-    }, isStopwatch ? 'stopwatch' : 'target', countdownMin * 60);
+    const launch = () => {
+      if (!isStopwatch) plan.countdownMinutes = countdownMin;
+      closeDialog();
+      startTimer({
+        subjectId: plan.subjectId,
+        planId: plan.id,
+        planTitle: plan.title,
+        title
+      }, isStopwatch ? 'stopwatch' : 'target', countdownMin * 60);
+    };
+    if (NATIVE && !nativeStrictReady(refreshNativeStatus())) {
+      openStrictPermissionDialog(launch);
+      return;
+    }
+    launch();
   });
 }
 
@@ -3625,6 +3703,8 @@ function bindEvents() {
     else if (action === 'battery') NATIVE.openBatterySettings();
     else if (action === 'autostart') NATIVE.openAutoStartSettings();
     else if (action === 'details') NATIVE.openAppDetails();
+    else if (action === 'strict-overlay') NATIVE.openStrictOverlaySettings();
+    else if (action === 'strict-accessibility') NATIVE.openStrictAccessibilitySettings();
     else if (action === 'refresh') window.refreshNativeReminderUI();
   });
 

@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">温沐宁</string>
+    <string name="focus_accessibility_name">温沐宁 · 严格专注拦截</string>
+    <string name="focus_accessibility_description">仅用于严格专注：当计时运行且你切到其他应用或桌面时，通知温沐宁立即返回计时页。不读取窗口文字，不查看或收集个人数据，也不代替你点击或输入。</string>
 </resources>

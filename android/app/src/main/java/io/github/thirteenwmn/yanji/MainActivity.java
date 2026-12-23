@@ -208,7 +208,23 @@ public class MainActivity extends Activity {
         if (!enabled) {
             focusReturnPending = false;
             ui.removeCallbacks(focusReturnAction);
+            FocusGuardService.sync(this, false);
+        } else if (strictFocusPermissionsReady()) {
+            FocusGuardService.sync(this, true);
+        } else {
+            // 权限在计时途中被撤销时，立即撤下旧的守护，避免留下已失效的前台通知。
+            FocusGuardService.sync(this, false);
         }
+    }
+
+    private boolean strictFocusPermissionsReady() {
+        return FocusGuardService.hasOverlayPermission(this) && FocusAccessibilityService.isEnabled(this);
+    }
+
+    /** 从系统设置授权返回时重新接入守护；只有网页确实要求严格专注时才启动。 */
+    private void resumeStrictFocusGuard() {
+        if (!focusGuardRequested || FocusGuardService.isRunning()) return;
+        if (strictFocusPermissionsReady()) FocusGuardService.sync(this, true);
     }
 
     /** 回到本页后立即用网页现有弹窗询问「是否结束这一轮专注」。 */
@@ -228,6 +244,8 @@ public class MainActivity extends Activity {
         foreground = true;
         ReminderNotifications.ensureChannel(this);
         if (webView != null) webView.onResume();
+        FocusGuardService.onHostResumed();
+        resumeStrictFocusGuard();
         refreshWebState();
         if (focusReturnPending) {
             focusReturnPending = false;
@@ -239,6 +257,10 @@ public class MainActivity extends Activity {
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
         if (!focusGuardRequested || !foreground || isFinishing() || isDestroyed()) return;
+        if (FocusGuardService.isRunning()) {
+            FocusGuardService.requestReturn(this, "user-leave");
+            return;
+        }
         long now = SystemClock.uptimeMillis();
         if (focusReturnPending || now - lastFocusReturnRequestAt < FOCUS_RETURN_DEBOUNCE_MS) return;
         focusReturnPending = true;
@@ -253,7 +275,16 @@ public class MainActivity extends Activity {
     protected void onPause() {
         foreground = false;
         if (webView != null) webView.onPause();
+        if (focusGuardRequested && FocusGuardService.isRunning()) {
+            FocusGuardService.requestReturn(this, "activity-paused");
+        }
         super.onPause();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) FocusGuardService.onHostResumed();
     }
 
     @Override
@@ -444,6 +475,9 @@ public class MainActivity extends Activity {
                         .put("channelImportance", channelImportance)
                         .put("ringerMode", audioManager == null ? -1 : audioManager.getRingerMode())
                         .put("foregroundService", CountdownService.isRunning())
+                        .put("focusGuard", FocusGuardService.isRunning())
+                        .put("overlay", FocusGuardService.hasOverlayPermission(MainActivity.this))
+                        .put("accessibility", FocusAccessibilityService.isEnabled(MainActivity.this))
                         .put("serviceUntil", CountdownService.runningUntil())
                         .put("alarmRegisteredAt", AlarmScheduler.activeTriggerAt(MainActivity.this))
                         .put("lastDeliveredAt", AlarmScheduler.lastDeliveredAt(MainActivity.this))
@@ -501,6 +535,20 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setFocusGuard(final boolean enabled) {
             runOnUiThread(() -> setNativeFocusGuard(enabled));
+        }
+
+        @JavascriptInterface
+        public void openStrictOverlaySettings() {
+            runOnUiThread(() -> {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName()));
+                openSystemScreen(intent);
+            });
+        }
+
+        @JavascriptInterface
+        public void openStrictAccessibilitySettings() {
+            runOnUiThread(() -> openSystemScreen(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         }
 
         @JavascriptInterface
