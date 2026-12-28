@@ -1,6 +1,6 @@
 'use strict';
 
-/* 温沐宁 · v1.3.0 · 安卓原生桥接层
+/* 温沐宁 · v1.4.0 · 安卓原生桥接层
  * 在浏览器/PWA 中 NativeApp.available === false，所有调用都会安全跳过。
  * 只有本地打包的 Android WebView 才注入 window.AndroidHost。
  */
@@ -40,6 +40,12 @@
     },
     setFocusGuard(enabled) {
       if (available) call('setFocusGuard', !!enabled);
+    },
+    /** 暂停时保留原生守护到额度到期；旧版原生壳没有该入口时返回 false，由网页退回旧行为。 */
+    armPauseGuard(triggerAtMs) {
+      if (!available || typeof host.setPauseGuard !== 'function') return false;
+      call('setPauseGuard', String(Math.round(triggerAtMs)));
+      return true;
     },
     openStrictOverlaySettings() { call('openStrictOverlaySettings'); },
     openStrictAccessibilitySettings() { call('openStrictAccessibilitySettings'); },

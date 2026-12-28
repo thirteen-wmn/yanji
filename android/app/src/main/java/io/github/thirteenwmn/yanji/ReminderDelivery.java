@@ -14,6 +14,10 @@ final class ReminderDelivery {
             String body = AlarmScheduler.activeBody(context);
             AlarmScheduler.markDelivered(context, triggerAt, source);
             ReminderNotifications.showCountdownDue(context, title, body, triggerAt);
+            // 「暂停到点」不是普通通知：复用严格专注的全屏屏障与回拉，直到计时页恢复。
+            if (FocusGuardService.PAUSE_TITLE.equals(title)) {
+                FocusGuardService.onPauseDeadline(context, triggerAt);
+            }
             return true;
         }
     }

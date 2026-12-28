@@ -67,7 +67,7 @@ public final class FocusAccessibilityService extends AccessibilityService {
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event == null || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
-        if (!FocusGuardService.isRunning()) return;
+        if (!FocusGuardService.isBlocking()) return;
         CharSequence packageValue = event.getPackageName();
         if (packageValue == null) return;
         String packageName = packageValue.toString();

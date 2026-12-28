@@ -57,7 +57,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="仅在用户开启严格专注后，拦截切走并立即返回计时页；暂停、休息、结束或到点时停止" />
+                android:value="仅在用户开启严格专注后，专注运行时拦截切走并立即返回计时页；专注暂停时待命，额度到点后强制返回；休息、结束或完成时解除" />
         </service>
 
         <service

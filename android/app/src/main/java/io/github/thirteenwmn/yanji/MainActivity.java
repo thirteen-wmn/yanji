@@ -59,6 +59,8 @@ public class MainActivity extends Activity {
     private long lastExitTapAt = 0L;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean focusGuardRequested = false;
+    private boolean pauseGuardRequested = false;
+    private long pauseGuardDeadline = 0L;
     private boolean focusReturnPending = false;
     private long lastFocusReturnRequestAt = 0L;
 
@@ -205,6 +207,8 @@ public class MainActivity extends Activity {
     /** 网页只在专注计时（非暂停、非休息）时启用离开确认。 */
     private void setNativeFocusGuard(boolean enabled) {
         focusGuardRequested = enabled;
+        pauseGuardRequested = false;
+        pauseGuardDeadline = 0L;
         if (!enabled) {
             focusReturnPending = false;
             ui.removeCallbacks(focusReturnAction);
@@ -217,14 +221,40 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * 暂停期间不拦截切走，但保留前台守护；额度到点的原生闹钟由 FocusGuardService
+     * 切回严格屏障并带回页面。JS 接着自动恢复计时，再同步为普通严格专注状态。
+     */
+    private void setNativePauseGuard(long deadlineAt) {
+        boolean armed = deadlineAt > System.currentTimeMillis();
+        focusGuardRequested = false;
+        focusReturnPending = false;
+        ui.removeCallbacks(focusReturnAction);
+        pauseGuardRequested = armed;
+        pauseGuardDeadline = armed ? deadlineAt : 0L;
+        if (!armed) {
+            FocusGuardService.sync(this, false);
+        } else {
+            // 暂停守护先保证活着；即使某个权限被临时撤销，到点仍尽力拉回计时页。
+            FocusGuardService.armPause(this, deadlineAt);
+        }
+    }
+
     private boolean strictFocusPermissionsReady() {
         return FocusGuardService.hasOverlayPermission(this) && FocusAccessibilityService.isEnabled(this);
     }
 
-    /** 从系统设置授权返回时重新接入守护；只有网页确实要求严格专注时才启动。 */
+    /** 从系统设置授权或后台返回时重新接入守护；暂停时只恢复到期守护，不立即拦截。 */
     private void resumeStrictFocusGuard() {
-        if (!focusGuardRequested || FocusGuardService.isRunning()) return;
-        if (strictFocusPermissionsReady()) FocusGuardService.sync(this, true);
+        if (focusGuardRequested) {
+            if (!strictFocusPermissionsReady()) return;
+            if (!FocusGuardService.isRunning()) FocusGuardService.sync(this, true);
+            return;
+        }
+        if (pauseGuardRequested && pauseGuardDeadline > System.currentTimeMillis()
+                && !FocusGuardService.isBlocking()) {
+            FocusGuardService.armPause(this, pauseGuardDeadline);
+        }
     }
 
     /** 回到本页后立即用网页现有弹窗询问「是否结束这一轮专注」。 */
@@ -535,6 +565,17 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setFocusGuard(final boolean enabled) {
             runOnUiThread(() -> setNativeFocusGuard(enabled));
+        }
+
+        @JavascriptInterface
+        public void setPauseGuard(final String triggerAtRaw) {
+            final long triggerAt;
+            try {
+                triggerAt = Long.parseLong(triggerAtRaw);
+            } catch (NumberFormatException error) {
+                return;
+            }
+            runOnUiThread(() -> setNativePauseGuard(triggerAt));
         }
 
         @JavascriptInterface

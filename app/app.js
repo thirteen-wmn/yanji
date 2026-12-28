@@ -1,6 +1,6 @@
 'use strict';
 
-/* 温沐宁 · v1.3.0 · 数据与交互 */
+/* 温沐宁 · v1.4.0 · 数据与交互 */
 
 const STORAGE_KEY = 'kaoyan-workbench-v1';
 const DATA_VERSION = 2;
@@ -1290,7 +1290,7 @@ function renderNativeReminder() {
         <button type="button" class="btn btn-soft btn-small" data-native-action="strict-accessibility">${s.accessibility ? '严格专注辅助功能 · 已开启' : '开启严格专注辅助功能'}</button>
       </div>
     </div>
-    <p class="native-reminder-note">专注运行时切到后台（例如按 Home 或切换应用），严格专注守护会显示全屏屏障并反复把计时页带回。暂停、休息、结束或到点后自动解除；锁屏、来电和闹钟不拦截。小米手机如果没有自动返回，请开启自启动和后台弹出界面。</p>
+    <p class="native-reminder-note">专注运行时切到后台（例如按 Home 或切换应用），严格专注守护会显示全屏屏障并反复把计时页带回。专注暂停期间允许暂时离开，但原生守护仍在：暂停额度用完后会直接切回拦截并强制返回计时页，自动继续。休息（包括暂停休息）、保存、放弃或完成时解除；锁屏、来电和闹钟不拦截。小米手机如果没有自动返回，请开启自启动和后台弹出界面。</p>
     <p class="native-reminder-note">倒计时运行期间，状态栏会显示一条「专注倒计时」常驻通知，用来保持后台守护；结束或到点后自动消失。到点会发通知、响铃震动并尝试亮屏。手机是否静音、勿扰或厂商的后台限制仍会影响实际效果。</p>`;
 }
 
@@ -1301,7 +1301,7 @@ function paintTimerHint(t = state.timer) {
   if (NATIVE) {
     if (!t) text = '倒计时在后台也会提醒；回应用后按实际时长结算。';
     else if (nativeScheduleWarning) text = nativeScheduleWarning;
-    else if (!t.running) text = t.phase === 'break' ? '休息已暂停 · 点「继续」接着计时' : '已暂停 · 点「继续」接着学';
+    else if (!t.running) text = t.phase === 'break' ? '休息已暂停 · 点「继续」接着计时' : '已暂停 · 额度用完强制返回';
     else if (t.phase !== 'break' && t.kind === 'stopwatch') text = '正计时不会到点提醒 · 结束时记得保存';
     else if (nativeReminderReady(nativeStatusCache)) text = t.phase === 'break' ? '休息结束由系统提醒并尝试亮屏 · 可安心息屏' : '到点由系统提醒并尝试亮屏 · 可安心息屏';
     else text = '后台提醒权限未完整开启 · 请到「设置」检查安卓提醒';
@@ -1323,8 +1323,8 @@ function nativeScheduleTimer({ quiet = false } = {}) {
   if (!NATIVE) return;
   const t = state.timer;
   const now = Date.now();
-  // 暂停时用唯一原生闹钟改为「暂停到点」提醒，尝试把页面带回计时视图并自动继续。
-  // 若用户留在应用内，JS 主循环会准点自动恢复并覆盖这条闹钟。
+  // 暂停时保留原生守护，并把唯一闹钟改为「暂停时间到」：[ReminderDelivery] 到点
+  // 会切回全屏拦截并带回计时页。若用户留在应用内，JS 主循环会准点自动恢复并覆盖这条闹钟。
   if (t && !t.running && t.pausedAt) {
     const pauseRemainMs = pauseBudgetRemaining(t, now);
     if (pauseRemainMs <= 0) {
@@ -1333,9 +1333,10 @@ function nativeScheduleTimer({ quiet = false } = {}) {
       return;
     }
     const sub = subjectById(t.subjectId);
+    // 休息不进入严格专注；只有专注暂停到点才交给原生拦截器强制返回。
+    const pauseTitle = t.phase === 'break' ? '休息暂停时间到' : '暂停时间到';
     const result = NATIVE.scheduleCountdown(
-      now + pauseRemainMs,
-      '暂停时间到',
+      now + pauseRemainMs, pauseTitle,
       `${sub.name} · ${t.title || '自由学习'} · 本次暂停额度已用完，回来继续${t.phase === 'break' ? '休息' : '专注'}吧`
     );
     if (!result || !result.ok) {
@@ -2184,7 +2185,7 @@ function openBreakDoneDialog(context) {
 
 /* ---------- 计时视图 / 迷你条 ---------- */
 let lastDocumentTitle = '';
-let lastFocusModeLocked = false;
+let lastNativeGuardState = 'off';
 let focusReturnGuardPending = false;
 function setDocumentTitle(value) {
   if (document.title !== value) document.title = value;
@@ -2221,11 +2222,20 @@ function syncFocusMode() {
     const active = document.activeElement;
     if (active && active !== document.body && !$('timerView').contains(active) && (!$('dialog').open || !$('dialog').contains(active))) active.blur();
   }
-  const changed = locked !== lastFocusModeLocked;
-  lastFocusModeLocked = locked;
   if (!locked) focusReturnGuardPending = false;
-  // 只把「是否需要拦截切后台」同步给原生，切回时由同一个离开确认弹窗处理。
-  if (NATIVE && changed) NATIVE.setFocusGuard(locked);
+  // 专注运行中立即拦截；暂停期间仍让原生守护保持存活，只等到期后切回拦截并强制返回。
+  const pauseRemainMs = state.timer && !state.timer.running && state.timer.phase !== 'break'
+    && Number(state.timer.pausedAt) > 0 ? pauseBudgetRemaining(state.timer) : 0;
+  const guardState = locked ? 'strict' : (pauseRemainMs > 0 ? 'pause' : 'off');
+  const changed = guardState !== lastNativeGuardState;
+  lastNativeGuardState = guardState;
+  if (NATIVE && changed) {
+    if (guardState === 'strict') NATIVE.setFocusGuard(true);
+    else if (guardState === 'pause') {
+      // 旧版原生壳不认识暂停守护入口时退回原行为：暂停期间不再拦截。
+      if (!NATIVE.armPauseGuard(Date.now() + pauseRemainMs)) NATIVE.setFocusGuard(false);
+    } else NATIVE.setFocusGuard(false);
+  }
   if (changed || locked) syncFocusHistory();
 }
 
@@ -2362,7 +2372,7 @@ function updateTimerUI(now = Date.now()) {
   const pauseExhausted = t.running && pauseRemainMs <= 0;
   if (pauseText) {
     pauseText.textContent = paused
-      ? `暂停剩余 ${formatClock(pauseRemainSec)} · 到点自动继续`
+      ? `暂停剩余 ${formatClock(pauseRemainSec)} · ${NATIVE ? '到点强制返回' : '到点自动继续'}`
       : (pauseExhausted ? '本次暂停已用完 · 计时继续中' : `本次暂停额度 ${formatClock(pauseRemainSec)}`);
   }
   if (pauseMeter) {
@@ -3723,7 +3733,7 @@ function bindEvents() {
   });
   $('timerInfoBtn').addEventListener('click', () => {
     if (NATIVE) {
-      openInfoDialog('计时说明', `每一段计时从「计划」里的一项开始，开始前可以选正计时或倒计时；倒计时分钟数每次可自定义，并会记住上次的选择。<br><br><b>专注时留在这一页：</b>专注运行中，应用只显示计时页。按返回键或尝试切到其他页面，会弹出「专注还在继续」；切到后台时，应用会尝试立刻回到计时页并弹出同一个确认。若手机系统限制后台拉起，重新打开应用时也会看到它，再选择「继续专注」或「结束本次学习」。休息不锁定，可随时离开。<br><br><b>暂停规则：</b>点「暂停」可短暂离开；每次计时的多次暂停合计最多 3 分钟，暂停期间不计时。这 3 分钟是这一次计时的总额度，不会每次暂停重新给；额度用完会自动回到计时页并继续计时。安卓 App 会在暂停到点时用系统闹钟提醒并尝试带回应用，但能否即时亮屏、提醒仍取决于系统权限与限制。<br><br>正计时需点「结束」保存；倒计时到点自动记入学习记录。倒计时、休息和暂停到点由安卓系统在后台发通知、响铃震动并尝试亮屏，不需要一直亮屏。请到「设置」开启通知、精确闹钟和全屏通知，小米手机还建议允许自启动、省电设为无限制。权限缺失、系统限制或其他应用抢占提醒时，回应用后会按实际时间续上或结算。`);
+      openInfoDialog('计时说明', `每一段计时从「计划」里的一项开始，开始前可以选正计时或倒计时；倒计时分钟数每次可自定义，并会记住上次的选择。<br><br><b>专注时留在这一页：</b>专注运行中，应用只显示计时页。按返回键或尝试切到其他页面，会弹出「专注还在继续」；切到后台时，严格专注守护会显示全屏屏障并强制带回计时页。若手机系统限制后台拉起，重新打开应用时也会看到它，再选择「继续专注」或「结束本次学习」。休息不锁定，可随时离开。<br><br><b>暂停规则：</b>点「暂停」可短暂离开；每次计时的多次暂停合计最多 3 分钟，暂停期间不计时。这 3 分钟是这一次计时的总额度，不会每次暂停重新给；额度用完会自动回到计时页并继续计时。安卓 App 在专注暂停期间会让严格专注守护保持待命：额度到点直接切回全屏拦截，强制返回计时页并自动继续，而不只是发一条提醒。休息暂停不会强制锁屏。悬浮窗、严格专注辅助功能或系统后台限制仍可能影响最后一步，详见设置。<br><br>正计时需点「结束」保存；倒计时到点自动记入学习记录。倒计时和休息到点由安卓系统在后台发通知、响铃震动并尝试亮屏，不需要一直亮屏。请到「设置」开启通知、精确闹钟和全屏通知，小米手机还建议允许自启动、省电设为无限制。权限缺失、系统限制或其他应用抢占提醒时，回应用后会按实际时间续上或结算。`);
     } else {
       openInfoDialog('计时说明', `每一段计时从「计划」里的一项开始，开始前可以选正计时或倒计时；倒计时分钟数每次可自定义，并会记住上次的选择。<br><br><b>专注时留在这一页：</b>专注运行中，应用内只显示计时页；点返回或页面内的其他入口，会弹出「专注还在继续」。切到其他标签页或窗口后回来，也会弹出同一个确认。可以回到书桌，或选择「结束本次学习」后保存/放弃这一段。休息不锁定，可随时离开。<br><br><b>暂停规则：</b>点「暂停」可短暂离开；每次计时的多次暂停合计最多 3 分钟，暂停期间不计时。额度用完会自动回到计时页并继续计时（离开太久时，以原本应当到期的那一刻为准续上）。<br><br>正计时需点「结束」保存；倒计时到点自动记入学习记录。浏览器地址栏、Home 键、切换应用、关闭标签或锁屏无法被网页锁住；页面在后台时先暂停，回来后按实际时间续上或结算。手机浏览器不一定能准时响铃，重要的时候，请让这个页面留在屏幕上。`);
     }
@@ -3781,6 +3791,7 @@ function boot() {
   paintTimerHint();
   tick();
   if (isFocusLocked()) openTimerView();
+  else if (NATIVE) syncFocusMode();
   setInterval(tick, 250);
   if (movedOnBoot > 0) {
     setTimeout(() => showToast(`有 ${movedOnBoot} 项昨天没做完的任务，已经带到今天`), 350);

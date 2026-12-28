@@ -34,10 +34,15 @@ import android.widget.TextView;
  *
  * Android 不允许普通应用禁用 Home 键。这个前台服务在 Chrome 式专注计时期间显示
  * 一个全屏的应用悬浮层，并反复请求把 MainActivity 拉回前台；辅助功能服务负责捕捉
- * 窗口切换后的再次离开。暂停、休息、结束或到点时由网页通知立即停止并撤下屏障。
+ * 窗口切换后的再次离开。严格专注结束后撤下屏障；暂停时保留一个不拦截的前台守护，
+ * 当暂停额度用尽的闹钟送达时，立刻切回严格拦截并主动带回计时页。
  */
 public final class FocusGuardService extends Service {
     private static final String ACTION_START = "io.github.thirteenwmn.yanji.action.START_FOCUS_GUARD";
+    private static final String ACTION_ARM_PAUSE = "io.github.thirteenwmn.yanji.action.ARM_PAUSE_GUARD";
+    private static final String ACTION_PAUSE_DUE = "io.github.thirteenwmn.yanji.action.PAUSE_GUARD_DUE";
+    private static final String EXTRA_PAUSE_DEADLINE = "pauseDeadline";
+    static final String PAUSE_TITLE = "暂停时间到";
     private static final int SERVICE_NOTIFICATION_ID = 47026;
     private static final int OPEN_REQUEST_CODE = 47027;
     private static final String CHANNEL_ID = "yanji_focus_guard";
@@ -50,11 +55,16 @@ public final class FocusGuardService extends Service {
 
     private static volatile FocusGuardService active;
     private static volatile boolean running;
+    private static final int MODE_OFF = 0;
+    private static final int MODE_STRICT = 1;
+    private static final int MODE_PAUSE = 2;
+    private static volatile int guardMode = MODE_OFF;
 
     private Handler mainHandler;
     private WindowManager windowManager;
     private View shieldView;
     private int returnAttempt = 0;
+    private long pauseDeadline = 0L;
     private boolean screenReceiverRegistered = false;
 
     private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
@@ -66,6 +76,7 @@ public final class FocusGuardService extends Service {
                 hideShield();
             } else if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())
                     || Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
+                if (guardMode != MODE_STRICT) return;
                 requestReturnInternal("screen-unlocked");
             }
         }
@@ -93,7 +104,7 @@ public final class FocusGuardService extends Service {
         }
     };
 
-    /** 只在网页确认要进入/退出运行中的专注时调用。 */
+    /** 网页确认进入/退出严格专注时调用；暂停时用 {@link #armPause} 保留守护。 */
     static void sync(Context context, boolean enabled) {
         if (enabled) {
             Intent start = new Intent(context, FocusGuardService.class).setAction(ACTION_START);
@@ -111,8 +122,26 @@ public final class FocusGuardService extends Service {
         }
     }
 
+    /** 暂停期间不拦 Home，但保持前台守护与预定到期时间，免得闹钟送达时进程已经退出。 */
+    static void armPause(Context context, long deadlineAt) {
+        if (deadlineAt <= System.currentTimeMillis()) return;
+        Intent intent = new Intent(context, FocusGuardService.class)
+                .setAction(ACTION_ARM_PAUSE)
+                .putExtra(EXTRA_PAUSE_DEADLINE, deadlineAt);
+        try {
+            context.startForegroundService(intent);
+        } catch (RuntimeException error) {
+            AlarmScheduler.recordError(context, "pause-guard-start: " + error.getClass().getSimpleName());
+        }
+    }
+
     static boolean isRunning() {
         return running;
+    }
+
+    /** 辅助功能/Activity 只应在「运行中的专注」拦截窗口切换；暂停期间允许离开。 */
+    static boolean isBlocking() {
+        return running && guardMode == MODE_STRICT;
     }
 
     static boolean hasOverlayPermission(Context context) {
@@ -125,8 +154,30 @@ public final class FocusGuardService extends Service {
      */
     static void requestReturn(Context context, String source) {
         FocusGuardService service = active;
-        if (service == null || !running) return;
+        if (service == null || !isBlocking()) return;
         service.requestReturnInternal(source);
+    }
+
+    /**
+     * 暂停额度到点的原生闹钟已经送达：立即从「允许离开」切换为与严格专注相同的
+     * 全屏屏障 + 回拉。若守护服务意外不在了，也尝试用闹钟的临时后台额度重建它。
+     */
+    static void onPauseDeadline(Context context, long triggerAt) {
+        FocusGuardService service = active;
+        if (service != null && running && guardMode == MODE_PAUSE) {
+            service.enterStrictMode();
+            service.refreshGuardNotification();
+            service.requestReturnInternal("pause-deadline");
+            return;
+        }
+        if (service != null && running && guardMode == MODE_STRICT) return;
+        try {
+            context.startForegroundService(new Intent(context, FocusGuardService.class)
+                    .setAction(ACTION_PAUSE_DUE)
+                    .putExtra(EXTRA_PAUSE_DEADLINE, triggerAt));
+        } catch (RuntimeException error) {
+            AlarmScheduler.recordError(context, "pause-guard-due: " + error.getClass().getSimpleName());
+        }
     }
 
     /** MainActivity 已在眼前，撤下屏障并取消尚未执行的拉回动作。 */
@@ -138,7 +189,7 @@ public final class FocusGuardService extends Service {
     }
 
     private void requestReturnInternal(String source) {
-        if (!running || mainHandler == null) return;
+        if (!isBlocking() || mainHandler == null) return;
         mainHandler.removeCallbacks(returnAttempts);
         returnAttempt = 0;
         // 让当前 Home / 返回手势先完成 Activity 的暂停回调，再从屏障与拉回两者同时接管。
@@ -179,9 +230,22 @@ public final class FocusGuardService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null || !ACTION_START.equals(intent.getAction())) {
+        String action = intent == null ? null : intent.getAction();
+        boolean armPause = ACTION_ARM_PAUSE.equals(action);
+        boolean strictNow = ACTION_START.equals(action) || ACTION_PAUSE_DUE.equals(action);
+        if (!armPause && !strictNow) {
             stopSelf();
             return START_NOT_STICKY;
+        }
+        if (armPause) {
+            long deadline = intent.getLongExtra(EXTRA_PAUSE_DEADLINE, 0L);
+            if (deadline <= System.currentTimeMillis()) {
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+            enterPauseMode(deadline);
+        } else {
+            enterStrictMode();
         }
         try {
             Notification notification = buildNotification();
@@ -191,6 +255,7 @@ public final class FocusGuardService extends Service {
                 startForeground(SERVICE_NOTIFICATION_ID, notification);
             }
             running = true;
+            if (ACTION_PAUSE_DUE.equals(action)) requestReturnInternal("pause-deadline");
             return START_NOT_STICKY;
         } catch (RuntimeException error) {
             AlarmScheduler.recordError(this, "focus-guard-foreground: " + error.getClass().getSimpleName());
@@ -200,13 +265,26 @@ public final class FocusGuardService extends Service {
         }
     }
 
+    private void enterPauseMode(long deadlineAt) {
+        guardMode = MODE_PAUSE;
+        pauseDeadline = deadlineAt;
+        if (mainHandler != null) mainHandler.removeCallbacks(returnAttempts);
+        hideShield();
+    }
+
+    private void enterStrictMode() {
+        guardMode = MODE_STRICT;
+        pauseDeadline = 0L;
+        if (mainHandler != null) mainHandler.removeCallbacks(returnAttempts);
+    }
+
     private void ensureChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (manager == null || manager.getNotificationChannel(CHANNEL_ID) != null) return;
         NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID, "严格专注守护", NotificationManager.IMPORTANCE_LOW);
-        channel.setDescription("严格专注运行时显示常驻状态，不响铃、不震动");
+        channel.setDescription("严格专注与暂停到点守护的常驻状态，不响铃、不震动");
         channel.enableVibration(false);
         channel.setSound(null, null);
         channel.setShowBadge(false);
@@ -218,15 +296,26 @@ public final class FocusGuardService extends Service {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent openIntent = PendingIntent.getActivity(
                 this, OPEN_REQUEST_CODE, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        boolean paused = guardMode == MODE_PAUSE;
         return new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_timer)
-                .setContentTitle("严格专注守护中")
-                .setContentText("切到其他应用会被拦下并带回计时页")
+                .setContentTitle(paused ? "暂停守护中" : "严格专注守护中")
+                .setContentText(paused ? "暂停额度用完后会强制返回计时页" : "切到其他应用会被拦下并带回计时页")
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setContentIntent(openIntent)
                 .build();
+    }
+
+    /** 暂停守护切回严格专注时，同步更新常驻通知，避免仍显示“允许离开”。 */
+    private void refreshGuardNotification() {
+        try {
+            NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (manager != null) manager.notify(SERVICE_NOTIFICATION_ID, buildNotification());
+        } catch (RuntimeException error) {
+            AlarmScheduler.recordError(this, "focus-guard-notify: " + error.getClass().getSimpleName());
+        }
     }
 
     private int dp(int value) {
@@ -361,14 +450,16 @@ public final class FocusGuardService extends Service {
             screenReceiverRegistered = false;
         }
         running = false;
+        guardMode = MODE_OFF;
+        pauseDeadline = 0L;
         if (active == this) active = null;
         super.onDestroy();
     }
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        // 从最近任务划掉也不放行：前台守护仍要求把计时页带回来。
-        if (running) requestReturnInternal("task-removed");
+        // 严格专注中从最近任务划掉也不放行；暂停期间允许离开，守护仍等额度到点。
+        if (isBlocking()) requestReturnInternal("task-removed");
         super.onTaskRemoved(rootIntent);
     }
 

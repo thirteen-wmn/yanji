@@ -78,10 +78,10 @@ final class ReminderNotifications {
     /** 倒计时运行中的低优先级常驻进度；由前台服务保活，到点后换成高优先级提醒。 */
     static Notification buildOngoing(Context context, long triggerAt, String dueTitle) {
         ensureChannel(context);
-        boolean paused = "暂停时间到".equals(dueTitle);
+        boolean paused = "暂停时间到".equals(dueTitle) || "休息暂停时间到".equals(dueTitle);
         boolean rest = "休息结束".equals(dueTitle);
         String title = paused ? "暂停倒计时 · 到点自动继续" : (rest ? "休息倒计时" : "专注倒计时");
-        String text = paused ? "暂停额度用完后继续计时，点按返回应用" : "到点会提醒并尝试亮屏，点按查看计时";
+        String text = paused ? "暂停额度用完会强制返回计时页，点按立即继续" : "到点会提醒并尝试亮屏，点按查看计时";
         PendingIntent openIntent = openAppIntent(context, ONGOING_OPEN_REQUEST_CODE, false, triggerAt);
         Notification.Builder builder = new Notification.Builder(context, ONGOING_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_timer)
